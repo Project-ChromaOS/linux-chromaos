@@ -7,6 +7,7 @@
 #include <linux/idr.h>
 #include <linux/namei.h>
 #include <linux/user_namespace.h>
+#include <linux/cred.h>
 #include <linux/security.h>
 
 static bool bpf_ns_capable(struct user_namespace *ns, int cap)
@@ -14,15 +15,37 @@ static bool bpf_ns_capable(struct user_namespace *ns, int cap)
 	return ns_capable(ns, cap) || (cap != CAP_SYS_ADMIN && ns_capable(ns, CAP_SYS_ADMIN));
 }
 
+/* Allow ARC++ container root userns (mapped uid 0 -> 655360) delegated host BPF access */
+static bool arc_bpf_userns_allowed(struct user_namespace *ns)
+{
+	if (ns == &init_user_ns)
+		return true;
+	return uid_eq(make_kuid(ns, 0), KUIDT_INIT(655360));
+}
+
+bool bpf_userns_capable(int cap)
+{
+	struct user_namespace *ns = current_user_ns();
+
+	if (capable(cap) || (cap != CAP_SYS_ADMIN && capable(CAP_SYS_ADMIN)))
+		return true;
+	if (!arc_bpf_userns_allowed(ns))
+		return false;
+	return bpf_ns_capable(ns, cap);
+}
+
 bool bpf_token_capable(const struct bpf_token *token, int cap)
 {
 	struct user_namespace *userns;
 
+	if (!token)
+		return bpf_userns_capable(cap);
+
 	/* BPF token allows ns_capable() level of capabilities */
-	userns = token ? token->userns : &init_user_ns;
+	userns = token->userns;
 	if (!bpf_ns_capable(userns, cap))
 		return false;
-	if (token && security_bpf_token_capable(token, cap) < 0)
+	if (security_bpf_token_capable(token, cap) < 0)
 		return false;
 	return true;
 }
@@ -163,7 +186,6 @@ int bpf_token_create(union bpf_attr *attr)
 		return PTR_ERR(inode);
 
 	inode->i_op = &bpf_token_iops;
-	inode->i_fop = &bpf_token_fops;
 	clear_nlink(inode); /* make sure it is unlinked */
 
 	FD_PREPARE(fdf, O_CLOEXEC,

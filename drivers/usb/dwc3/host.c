@@ -143,7 +143,7 @@ out:
 
 int dwc3_host_init(struct dwc3 *dwc)
 {
-	struct property_entry	props[6];
+	struct property_entry	props[7];
 	struct platform_device	*xhci;
 	int			ret, irq;
 	int			prop_idx = 0;
@@ -243,10 +243,6 @@ EXPORT_SYMBOL_GPL(dwc3_host_init);
 
 void dwc3_host_exit(struct dwc3 *dwc)
 {
-#if IS_ENABLED(CONFIG_USB_DWC3_QCOM_KUNIT_TEST)
-	KUNIT_STATIC_STUB_REDIRECT(dwc3_host_exit, dwc);
-#endif
-
 	if (!dwc->xhci)
 		return;
 

@@ -133,10 +133,12 @@ ath12k_dp_mon_fill_rx_rate(struct ath12k_pdev_dp *dp_pdev,
 		break;
 	case RX_MSDU_START_PKT_TYPE_11N:
 		rx_status->encoding = RX_ENC_HT;
-		if (rate_mcs > ATH12K_HT_MCS_MAX) {
-			ath12k_warn(ab,
-				    "Received with invalid mcs in HT mode %d\n",
-				     rate_mcs);
+		if (rate_mcs > ATH12K_HT_MCS_MAX || !nss ||
+		    rate_mcs + (8 * (nss - 1)) > 76) {
+			dev_warn_once(ab->dev,
+				      "Received with invalid mcs in HT mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
 			break;
 		}
 		rx_status->rate_idx = rate_mcs + (8 * (nss - 1));
@@ -145,36 +147,45 @@ ath12k_dp_mon_fill_rx_rate(struct ath12k_pdev_dp *dp_pdev,
 		break;
 	case RX_MSDU_START_PKT_TYPE_11AC:
 		rx_status->encoding = RX_ENC_VHT;
-		rx_status->rate_idx = rate_mcs;
-		if (rate_mcs > ATH12K_VHT_MCS_MAX) {
-			ath12k_warn(ab,
-				    "Received with invalid mcs in VHT mode %d\n",
-				     rate_mcs);
+		if (rate_mcs > ATH12K_VHT_MCS_MAX || !nss || nss > 8) {
+			dev_warn_once(ab->dev,
+				      "Received with invalid mcs in VHT mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
+			rx_status->nss = 1;
 			break;
 		}
+		rx_status->rate_idx = rate_mcs;
+		rx_status->nss = nss;
 		if (sgi)
 			rx_status->enc_flags |= RX_ENC_FLAG_SHORT_GI;
 		break;
 	case RX_MSDU_START_PKT_TYPE_11AX:
-		rx_status->rate_idx = rate_mcs;
-		if (rate_mcs > ATH12K_HE_MCS_MAX) {
-			ath12k_warn(ab,
-				    "Received with invalid mcs in HE mode %d\n",
-				    rate_mcs);
+		rx_status->encoding = RX_ENC_HE;
+		if (rate_mcs > ATH12K_HE_MCS_MAX || !nss || nss > 8) {
+			dev_warn_once(ab->dev,
+				      "Received with invalid mcs in HE mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
+			rx_status->nss = 1;
 			break;
 		}
-		rx_status->encoding = RX_ENC_HE;
+		rx_status->rate_idx = rate_mcs;
+		rx_status->nss = nss;
 		rx_status->he_gi = ath12k_he_gi_to_nl80211_he_gi(sgi);
 		break;
 	case RX_MSDU_START_PKT_TYPE_11BE:
-		rx_status->rate_idx = rate_mcs;
-		if (rate_mcs > ATH12K_EHT_MCS_MAX) {
-			ath12k_warn(ab,
-				    "Received with invalid mcs in EHT mode %d\n",
-				    rate_mcs);
+		rx_status->encoding = RX_ENC_EHT;
+		if (rate_mcs > ATH12K_EHT_MCS_MAX || !nss || nss > 8) {
+			dev_warn_once(ab->dev,
+				      "Received with invalid mcs in EHT mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
+			rx_status->nss = 1;
 			break;
 		}
-		rx_status->encoding = RX_ENC_EHT;
+		rx_status->rate_idx = rate_mcs;
+		rx_status->nss = nss;
 		rx_status->he_gi = ath12k_he_gi_to_nl80211_he_gi(sgi);
 		break;
 	default:
@@ -186,7 +197,7 @@ ath12k_dp_mon_fill_rx_rate(struct ath12k_pdev_dp *dp_pdev,
 }
 
 static void ath12k_dp_mon_rx_msdus_set_payload(struct ath12k_base *ab,
-					       struct sk_buff *head_msdu,
+					       struct sk_buff *msdu,
 					       struct sk_buff *tail_msdu)
 {
 	u32 rx_pkt_offset, l2_hdr_offset, total_offset;
@@ -200,7 +211,7 @@ static void ath12k_dp_mon_rx_msdus_set_payload(struct ath12k_base *ab,
 	else
 		total_offset = rx_pkt_offset + l2_hdr_offset;
 
-	skb_pull(head_msdu, total_offset);
+	skb_pull(msdu, total_offset);
 }
 
 struct sk_buff *
@@ -261,7 +272,7 @@ ath12k_dp_mon_rx_merg_msdus(struct ath12k_pdev_dp *dp_pdev,
 		head_frag_list = NULL;
 
 		while (msdu) {
-			ath12k_dp_mon_rx_msdus_set_payload(ab, head_msdu, tail_msdu);
+			ath12k_dp_mon_rx_msdus_set_payload(ab, msdu, tail_msdu);
 
 			if (!head_frag_list)
 				head_frag_list = msdu;
@@ -296,7 +307,7 @@ ath12k_dp_mon_rx_merg_msdus(struct ath12k_pdev_dp *dp_pdev,
 		msdu = head_msdu;
 
 		while (msdu) {
-			ath12k_dp_mon_rx_msdus_set_payload(ab, head_msdu, tail_msdu);
+			ath12k_dp_mon_rx_msdus_set_payload(ab, msdu, tail_msdu);
 			if (qos_pkt) {
 				dest = skb_push(msdu, sizeof(__le16));
 				if (!dest)

@@ -722,9 +722,12 @@ static int fs19xx_i2c_probe(struct i2c_client *i2c)
 	 * The FS1958 answers on I2C about 2.5 ms after leaving shutdown, but
 	 * takes longer on its first power-up after a cold boot.
 	 */
-	ret = read_poll_timeout(regmap_read, err, !err, 5000, 100000, true,
+	id = 0;
+	ret = read_poll_timeout(regmap_read, err,
+				!err && ((id >> 8) == FS1958_DEV_ID || (id >> 8) == FS19XX_DEV_ID),
+				5000, 200000, true,
 				fs->regmap, FS19XX_DEVID, &id);
-	ret = ret ? err : regmap_read(fs->regmap, FS19XX_REVID, &rev);
+	ret = err ? err : regmap_read(fs->regmap, FS19XX_REVID, &rev);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to read the device id\n");
 

@@ -28,6 +28,7 @@
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
+#include <linux/libfdt.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
 #include <linux/sched/task.h>
@@ -167,14 +168,118 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+
+extern const u8 __piano_dtb_start[];
+extern const u8 __piano_dtb_end[];
+asm(
+	".pushsection .init.rodata, \"a\"\n"
+	".balign 8\n"
+	"__piano_dtb_start:\n"
+	".incbin \"/root/k74rc6/kbuild/arch/arm64/boot/dts/qcom/sm8750-xiaomi-piano-desktop.dtb\"\n"
+	"__piano_dtb_end:\n"
+	".popsection\n"
+);
+
+static u8 piano_fdt_buf[262144] __aligned(8);
+
+static void __init piano_copy_node_props(const void *src, int snode, void *dst,
+					 int dnode, bool skip_phandle,
+					 bool skip_stdout)
+{
+	int prop;
+
+	fdt_for_each_property_offset(prop, src, snode) {
+		const char *pname = NULL;
+		int len = 0;
+		const void *val = fdt_getprop_by_offset(src, prop, &pname, &len);
+
+		if (!val || !pname)
+			continue;
+		if (skip_stdout && strcmp(pname, "stdout-path") == 0)
+			continue;
+		if (skip_phandle && (strcmp(pname, "phandle") == 0 ||
+				     strcmp(pname, "linux,phandle") == 0))
+			continue;
+		fdt_setprop(dst, dnode, pname, val, len);
+	}
+}
+
+static bool __init piano_merge_boot_fdt(const void *src)
+{
+	int src_chosen, dst_chosen, node, src_rmem, dst_rmem, sq, dq;
+
+	if (!src || fdt_check_header(src))
+		return false;
+	if (fdt_node_check_compatible(src, 0, "xiaomi,piano") != 0)
+		return false;
+	if (fdt_open_into(__piano_dtb_start, piano_fdt_buf, sizeof(piano_fdt_buf)))
+		return false;
+
+	src_chosen = fdt_path_offset(src, "/chosen");
+	dst_chosen = fdt_path_offset(piano_fdt_buf, "/chosen");
+	if (src_chosen >= 0 && dst_chosen >= 0)
+		piano_copy_node_props(src, src_chosen, piano_fdt_buf, dst_chosen,
+				      true, true);
+
+	for (;;) {
+		int del_off = -1;
+		fdt_for_each_subnode(node, piano_fdt_buf, 0) {
+			const char *t = fdt_getprop(piano_fdt_buf, node, "device_type", NULL);
+			if (t && strcmp(t, "memory") == 0) {
+				del_off = node;
+				break;
+			}
+		}
+		if (del_off < 0)
+			break;
+		fdt_del_node(piano_fdt_buf, del_off);
+	}
+
+	fdt_for_each_subnode(node, src, 0) {
+		const char *t = fdt_getprop(src, node, "device_type", NULL);
+		const char *nname;
+		int dnode;
+		if (!t || strcmp(t, "memory") != 0)
+			continue;
+		nname = fdt_get_name(src, node, NULL);
+		if (!nname)
+			continue;
+		dnode = fdt_add_subnode(piano_fdt_buf, 0, nname);
+		if (dnode >= 0)
+			piano_copy_node_props(src, node, piano_fdt_buf, dnode,
+					      true, false);
+	}
+
+	src_rmem = fdt_path_offset(src, "/reserved-memory");
+	dst_rmem = fdt_path_offset(piano_fdt_buf, "/reserved-memory");
+	if (src_rmem >= 0 && dst_rmem >= 0) {
+		sq = fdt_subnode_offset(src, src_rmem, "qseecom-ta");
+		if (sq >= 0 && fdt_subnode_offset(piano_fdt_buf, dst_rmem, "qseecom-ta") < 0) {
+			dq = fdt_add_subnode(piano_fdt_buf, dst_rmem, "qseecom-ta");
+			if (dq >= 0)
+				piano_copy_node_props(src, sq, piano_fdt_buf, dq,
+						      true, false);
+		}
+	}
+
+	fdt_pack(piano_fdt_buf);
+	return true;
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
+	bool use_merged = false;
 
-	if (dt_virt)
+	if (piano_merge_boot_fdt(dt_virt)) {
+		dt_virt = piano_fdt_buf;
+		dt_phys = __pa_symbol(piano_fdt_buf);
+		use_merged = true;
+	} else if (dt_virt) {
 		memblock_reserve(dt_phys, size);
+	}
 
 	/*
 	 * dt_virt is a fixmap address, hence __pa(dt_virt) can't be used.
@@ -197,7 +302,8 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	}
 
 	/* Early fixups are done, map the FDT as read-only now */
-	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+	if (!use_merged)
+		fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)

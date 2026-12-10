@@ -203,6 +203,24 @@
 	};
 };
 
+/* Desktop thermal targets: throttle earlier than 105-118 C to keep chassis cool. */
+&cpu_0_0_0_alert { temperature = <80000>; hysteresis = <5000>; };
+&cpu_0_0_1_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_0_1_0_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_0_1_1_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_0_2_0_alert { temperature = <80000>; hysteresis = <5000>; };
+&cpu_0_2_1_alert { temperature = <80000>; hysteresis = <5000>; };
+&cpu_0_3_0_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_0_3_1_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_0_4_0_alert { temperature = <80000>; hysteresis = <5000>; };
+&cpu_0_4_1_alert { temperature = <80000>; hysteresis = <5000>; };
+&cpu_0_5_0_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_0_5_1_alert { temperature = <85000>; hysteresis = <5000>; };
+&cpu_1_0_0_alert { temperature = <82000>; hysteresis = <5000>; };
+&cpu_1_0_1_alert { temperature = <82000>; hysteresis = <5000>; };
+&cpu_1_1_0_alert { temperature = <82000>; hysteresis = <5000>; };
+&cpu_1_1_1_alert { temperature = <82000>; hysteresis = <5000>; };
+
 &tlmm {
 	ir_spi15_sleep: ir-spi15-sleep-state {
 		pins = "gpio28", "gpio30", "gpio31";
@@ -343,4 +361,22 @@
 
 &vreg_l3i_0p88 {
 	status = "okay";
+};
+
+/* AuxiliaryOS kexec retires GICv3 ITS; use GICv3 MBI and non-ESI UFS like uefi.img DTB */
+&intc {
+	msi-controller;
+	mbi-ranges = <0x340 0x80>;
+	mbi-alias = <0x0 0x16010000>;
+};
+
+&pcie0 {
+	msi-map = <0x0 &intc 0x0 0x1000>;
+	/delete-property/ msi-map-mask;
+};
+
+&ufs_mem_hc {
+	/delete-property/ msi-parent;
+	reg = <0x0 0x01d84000 0x0 0x3000>,
+	      <0x0 0x01da0000 0x0 0x15000>;
 };

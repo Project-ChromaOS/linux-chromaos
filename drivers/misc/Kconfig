@@ -601,4 +601,13 @@ source "drivers/misc/keba/Kconfig"
 source "drivers/misc/amd-sbi/Kconfig"
 source "drivers/misc/rp1/Kconfig"
 source "drivers/misc/issei/Kconfig"
+
+config ASHMEM_COMPAT
+	bool "Android ashmem compatibility driver"
+	depends on SHMEM && TMPFS
+	default n
+	help
+	  Enable /dev/ashmem anonymous shared memory compatibility driver
+	  backed by shmem for Android / ARC++ containers on modern kernels.
+
 endmenu

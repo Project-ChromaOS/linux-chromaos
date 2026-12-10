@@ -60,4 +60,14 @@ static inline int memfd_add_seals(struct file *file, unsigned int seals)
 }
 #endif
 
+#ifdef CONFIG_ASHMEM_COMPAT
+int ashmem_check_mmap_flags(struct file *file, vma_flags_t *vma_flags_ptr);
+#else
+static inline int ashmem_check_mmap_flags(struct file *file,
+					  vma_flags_t *vma_flags_ptr)
+{
+	return 0;
+}
+#endif
+
 #endif /* __LINUX_MEMFD_H */

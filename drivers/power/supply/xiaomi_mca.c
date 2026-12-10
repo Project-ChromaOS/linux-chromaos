@@ -74,11 +74,11 @@
 #define MCA_PROP_OTG_CFG			0x201a
 #define MCA_PROP_CID_CFG			0x201b
 #define MCA_PROP_CP_STATE		0x201c
-#define MCA_PROP_CID_STATUS		0x2101f
-#define MCA_PROP_OTG_PLUGIN		0x21020
-#define MCA_PROP_CC_TOGGLE		0x21021
-#define MCA_PROP_SNK_SRC_MODE		0x21022
-#define MCA_PROP_TYPEC_MODE		0x21015
+#define MCA_PROP_CID_STATUS		0x21020
+#define MCA_PROP_OTG_PLUGIN		0x21021
+#define MCA_PROP_CC_TOGGLE		0x21022
+#define MCA_PROP_SNK_SRC_MODE		0x21023
+#define MCA_PROP_TYPEC_MODE		0x21016
 #define MCA_NOTIFY_TYPE_CHANGE		0
 #define MCA_NOTIFY_BOOST			3
 #define MCA_NOTIFY_LPD_STATUS		4	/* data[0]: liquid detected, on change */
@@ -170,8 +170,8 @@ static const __le32 xiaomi_mca_piano_otg_cfg[] = {
 /* Property ids recovered from the stock charger stack */
 #define MCA_PROP_PACK_TBAT	0x202a	/* degC */
 
-/* Up to seven source PDOs, as decoded by the ADSP */
-#define MCA_PROP_PDOS		0x21011	/* struct xiaomi_mca_pdo[] */
+/* Up to seven source PDOs, as decoded by the ADSP (shifted +1 on this ADSP firmware) */
+#define MCA_PROP_PDOS		0x21012	/* struct xiaomi_mca_pdo[] */
 /* Piano mca_qc_quick_charge_regulation and qcom_subpmic_set_qc_volt_cmd.
  * This firmware uses 0x20/0x10, unlike the Onyx enum (1/2).
  */
@@ -182,8 +182,8 @@ static const __le32 xiaomi_mca_piano_otg_cfg[] = {
 #define MCA_QC_UP		0x20
 #define MCA_QC_DOWN		0x10
 #define MCA_PROP_QC_VOLT	0x2011	/* HVDCP voltage request, little-endian mV */
-#define MCA_PROP_PD_FIXED_VOLT	0x21018	/* request a fixed PDO, mV */
-#define MCA_PROP_PPS_SELECT	0x21017	/* request a PPS APDO, see below */
+#define MCA_PROP_PD_FIXED_VOLT	0x21019	/* request a fixed PDO, mV */
+#define MCA_PROP_PPS_SELECT	0x21018	/* request a PPS APDO, see below */
 #define MCA_PROP_VERIFY_PROCESS	0x21002	/* non-zero during adapter auth */
 #define MCA_PD_MAX_PDOS		7
 
@@ -209,13 +209,13 @@ struct xiaomi_mca_pdo {
 #define MCA_PROP_VDM_VERIFIED	0x21008
 #define MCA_PROP_VDM_REMOVE_COMP 0x21009
 #define MCA_PROP_VDM_REVERSE	0x2100a
-#define MCA_PROP_DATA_ROLE	0x2100c	/* 1 UFP, 2 DFP; write asks a swap */
-#define MCA_PROP_PD_STATE	0x2100d
+#define MCA_PROP_DATA_ROLE	0x2100d	/* 1 UFP, 2 DFP; write asks a swap */
+#define MCA_PROP_PD_STATE	0x2100e
 #define MCA_PD_SNK_READY		2
-#define MCA_PROP_ADAPTER_ID	0x2100e
-#define MCA_PROP_ADAPTER_SVID	0x2100f
-#define MCA_PROP_PD_VERIFIED	0x21010
-#define MCA_PROP_UVDM_STATE	0x21012
+#define MCA_PROP_ADAPTER_ID	0x2100f
+#define MCA_PROP_ADAPTER_SVID	0x21010
+#define MCA_PROP_PD_VERIFIED	0x21011
+#define MCA_PROP_UVDM_STATE	0x21013
 #define MCA_VDM_LEN		16
 #define MCA_DATA_ROLE_UFP	1
 #define MCA_DATA_ROLE_DFP	2
@@ -462,6 +462,11 @@ static unsigned int cp_ibat_max;
 module_param(cp_ibat_max, uint, 0444);
 MODULE_PARM_DESC(cp_ibat_max,
 		 "Battery current ceiling, both cells, mA (0 follows selected stock table; 1000-12400 overrides downwards)");
+
+static unsigned int cp_req_max_delta_mv = 3500;
+module_param(cp_req_max_delta_mv, uint, 0644);
+MODULE_PARM_DESC(cp_req_max_delta_mv,
+		 "Max adapter PPS request headroom above 2*vbat in mV (default: 3500, replaces stock 2000 for cable drop)");
 
 /*
  * Stock DTPT: the read-only safety alerts of both BQ27Z561 gauges, internal
@@ -4689,7 +4694,7 @@ static void xiaomi_mca_cp_step(struct xiaomi_mca *mca)
 		if (fcc > mca->fcc_set_ma)
 			target = min(target, budget - (int)icl);
 		if (parallel && fcc != mca->fcc_set_ma &&
-		    (fcc < mca->fcc_set_ma || ibus <= target)) {
+		    (fcc < mca->fcc_set_ma || ibus <= target + band)) {
 			if (xiaomi_mca_cp_set_buck(mca, icl, fcc)) {
 				xiaomi_mca_cp_stop(mca, "buck charger refused");
 				return;
@@ -4723,7 +4728,8 @@ static void xiaomi_mca_cp_step(struct xiaomi_mca *mca)
 				direction = -1;
 			else if (ibus + band <= target && ibat + 2 * band <= ibat_max)
 				direction = 1;
-			mv += xiaomi_mca_cp_ramp_step(direction, ibat_max - ibat,
+			mv += xiaomi_mca_cp_ramp_step(direction,
+				direction < 0 ? max(over, ibat - ibat_max) : ibat_max - ibat,
 				(int)cv - vbat, mca->cell_zone == 8, mca->cp_boost_done,
 				jiffies_to_msecs(jiffies - mca->cp_boost_at),
 				jiffies_to_msecs(jiffies - mca->cp_buck_at));
@@ -4743,7 +4749,7 @@ static void xiaomi_mca_cp_step(struct xiaomi_mca *mca)
 				 tdie / 10, tdie % 10);
 	}
 
-	mv = clamp_t(u32, mv, 2 * vbat, 2 * vbat + MCA_CP_REQ_MAX_DELTA_MV);
+	mv = clamp_t(u32, mv, 2 * vbat, 2 * vbat + clamp_t(u32, cp_req_max_delta_mv, 1000U, 5000U));
 	/* A large CC step can exceed the unchanged final-CV headroom.
 	 * Fall back to the old 20 mV request, then apply the same guard;
 	 * rejecting the whole boost must not stall below the CV boundary.

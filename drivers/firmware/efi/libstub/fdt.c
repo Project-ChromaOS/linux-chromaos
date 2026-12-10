@@ -12,6 +12,7 @@
 #include <asm/efi.h>
 
 #include "efistub.h"
+#include "piano_dtb.h"
 
 #define EFI_DT_ADDR_CELLS_DEFAULT 2
 #define EFI_DT_SIZE_CELLS_DEFAULT 2
@@ -270,8 +271,11 @@ efi_status_t allocate_new_fdt_and_exit_boot(void *handle,
 			efi_info("Using DTB from configuration table\n");
 	}
 
-	if (!fdt_addr)
-		efi_info("Generating empty DTB\n");
+	if (!fdt_addr || fdt_subnode_offset((void *)fdt_addr, 0, "reserved-memory") < 0) {
+		fdt_addr = (uintptr_t)piano_builtin_dtb;
+		fdt_size = sizeof(piano_builtin_dtb);
+		efi_info("Using built-in Xiaomi Piano desktop DTB\n");
+	}
 
 	efi_info("Exiting boot services...\n");
 
@@ -296,8 +300,9 @@ efi_status_t allocate_new_fdt_and_exit_boot(void *handle,
 	if (status == EFI_SUCCESS) {
 		efi_set_virtual_address_map_t *svam;
 
-		if (efi_novamap)
-			return EFI_SUCCESS;
+		if (efi_novamap) {
+				return EFI_SUCCESS;
+		}
 
 		/* Install the new virtual address map */
 		svam = efi_system_table->runtime->set_virtual_address_map;

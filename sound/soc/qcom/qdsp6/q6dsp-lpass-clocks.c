@@ -147,8 +147,8 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
 	q6dsp_clks = desc->clks;
 
 	/*
-	 * The clk ops read the driver data, and a consumer can prepare a
-	 * clock as soon as it is registered, so set it before the first one.
+	 * The clk ops look up cc through the driver data, so set it before
+	 * any of the clocks can be prepared.
 	 */
 	dev_set_drvdata(dev, cc);
 

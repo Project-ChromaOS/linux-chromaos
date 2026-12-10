@@ -499,6 +499,9 @@ unsigned long do_mmap(struct file *file, unsigned long addr,
 		err = memfd_check_seals_mmap(file, &vma_flags);
 		if (err)
 			return (unsigned long)err;
+		err = ashmem_check_mmap_flags(file, &vma_flags);
+		if (err)
+			return (unsigned long)err;
 	} else {
 		switch (flags & MAP_TYPE) {
 		case MAP_SHARED:

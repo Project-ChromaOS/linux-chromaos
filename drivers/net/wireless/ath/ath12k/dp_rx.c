@@ -1219,18 +1219,22 @@ static void ath12k_dp_rx_h_rate(struct ath12k_pdev_dp *dp_pdev,
 	switch (pkt_type) {
 	case RX_MSDU_START_PKT_TYPE_11A:
 	case RX_MSDU_START_PKT_TYPE_11B:
-		ar = ath12k_pdev_dp_to_ar(dp_pdev);
-		is_cck = (pkt_type == RX_MSDU_START_PKT_TYPE_11B);
-		sband = &ar->mac.sbands[rx_status->band];
-		rx_status->rate_idx = ath12k_mac_hw_rate_to_idx(sband, rate_mcs,
-								is_cck);
+		if (rx_status->band < NUM_NL80211_BANDS) {
+			ar = ath12k_pdev_dp_to_ar(dp_pdev);
+			is_cck = (pkt_type == RX_MSDU_START_PKT_TYPE_11B);
+			sband = &ar->mac.sbands[rx_status->band];
+			rx_status->rate_idx = ath12k_mac_hw_rate_to_idx(sband, rate_mcs,
+									is_cck);
+		}
 		break;
 	case RX_MSDU_START_PKT_TYPE_11N:
 		rx_status->encoding = RX_ENC_HT;
-		if (rate_mcs > ATH12K_HT_MCS_MAX) {
-			ath12k_warn(dp->ab,
-				    "Received with invalid mcs in HT mode %d\n",
-				     rate_mcs);
+		if (rate_mcs > ATH12K_HT_MCS_MAX || !nss ||
+		    rate_mcs + (8 * (nss - 1)) > 76) {
+			dev_warn_once(dp->ab->dev,
+				      "Received with invalid mcs in HT mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
 			break;
 		}
 		rx_status->rate_idx = rate_mcs + (8 * (nss - 1));
@@ -1240,42 +1244,47 @@ static void ath12k_dp_rx_h_rate(struct ath12k_pdev_dp *dp_pdev,
 		break;
 	case RX_MSDU_START_PKT_TYPE_11AC:
 		rx_status->encoding = RX_ENC_VHT;
-		rx_status->rate_idx = rate_mcs;
-		if (rate_mcs > ATH12K_VHT_MCS_MAX) {
-			ath12k_warn(dp->ab,
-				    "Received with invalid mcs in VHT mode %d\n",
-				     rate_mcs);
+		if (rate_mcs > ATH12K_VHT_MCS_MAX || !nss || nss > 8) {
+			dev_warn_once(dp->ab->dev,
+				      "Received with invalid mcs in VHT mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
+			rx_status->nss = 1;
 			break;
 		}
+		rx_status->rate_idx = rate_mcs;
 		rx_status->nss = nss;
 		if (sgi)
 			rx_status->enc_flags |= RX_ENC_FLAG_SHORT_GI;
 		rx_status->bw = ath12k_mac_bw_to_mac80211_bw(bw);
 		break;
 	case RX_MSDU_START_PKT_TYPE_11AX:
-		rx_status->rate_idx = rate_mcs;
-		if (rate_mcs > ATH12K_HE_MCS_MAX) {
-			ath12k_warn(dp->ab,
-				    "Received with invalid mcs in HE mode %d\n",
-				    rate_mcs);
+		/* Set encoding before MCS check so fallback never leaves RX_ENC_LEGACY. */
+		rx_status->encoding = RX_ENC_HE;
+		if (rate_mcs > ATH12K_HE_MCS_MAX || !nss || nss > 8) {
+			dev_warn_once(dp->ab->dev,
+				      "Received with invalid mcs in HE mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
+			rx_status->nss = 1;
 			break;
 		}
-		rx_status->encoding = RX_ENC_HE;
+		rx_status->rate_idx = rate_mcs;
 		rx_status->nss = nss;
 		rx_status->he_gi = ath12k_he_gi_to_nl80211_he_gi(sgi);
 		rx_status->bw = ath12k_mac_bw_to_mac80211_bw(bw);
 		break;
 	case RX_MSDU_START_PKT_TYPE_11BE:
-		rx_status->rate_idx = rate_mcs;
-
-		if (rate_mcs > ATH12K_EHT_MCS_MAX) {
-			ath12k_warn(dp->ab,
-				    "Received with invalid mcs in EHT mode %d\n",
-				    rate_mcs);
+		rx_status->encoding = RX_ENC_EHT;
+		if (rate_mcs > ATH12K_EHT_MCS_MAX || !nss || nss > 8) {
+			dev_warn_once(dp->ab->dev,
+				      "Received with invalid mcs in EHT mode %d (nss %d)\n",
+				      rate_mcs, nss);
+			rx_status->rate_idx = 0;
+			rx_status->nss = 1;
 			break;
 		}
-
-		rx_status->encoding = RX_ENC_EHT;
+		rx_status->rate_idx = rate_mcs;
 		rx_status->nss = nss;
 		rx_status->eht.gi = ath12k_mac_eht_gi_to_nl80211_eht_gi(sgi);
 		rx_status->bw = ath12k_mac_bw_to_mac80211_bw(bw);
@@ -1324,8 +1333,8 @@ void ath12k_dp_rx_h_ppdu(struct ath12k_pdev_dp *dp_pdev,
 		     !ath12k_pdev_dp_to_hw(dp_pdev)->wiphy->bands[rx_status->band])) {
 		struct ath12k *ar = ath12k_pdev_dp_to_ar(dp_pdev);
 
-		ath12k_warn(ar->ab, "sband is NULL for status band %d channel_num %d center_freq %d pdev_id %d\n",
-			    rx_status->band, channel_num, center_freq, ar->pdev_idx);
+		dev_warn_once(ar->ab->dev, "sband is NULL for status band %d channel_num %d center_freq %d pdev_id %d\n",
+			      rx_status->band, channel_num, center_freq, ar->pdev_idx);
 
 		spin_lock_bh(&ar->data_lock);
 		channel = ar->rx_channel;

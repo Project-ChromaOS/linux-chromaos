@@ -93,6 +93,7 @@ static const struct regmap_config dio4485_regmap_config = {
 	.reg_bits = 8,
 	.val_bits = 8,
 	.max_register = DIO4485_DELAY_L,
+	/* Accesses only done under fsa4480->lock */
 	.disable_locking = true,
 };
 
