@@ -13,6 +13,7 @@ Required:
                      (e.g. qcom/sm8750-xiaomi-piano-desktop.dtb)
 
 Options:
+  --defconfig NAME   Base defconfig target (default: defconfig)
   --configs "LIST"   Space-separated Kconfig fragments in arch/arm64/configs/
   --out-dir DIR      Out-of-tree Kbuild output dir (default: .out-chroma)
   --cross PREFIX     CROSS_COMPILE prefix (default: auto if not on aarch64)
@@ -24,6 +25,7 @@ USAGE
 
 DEVICE_DIR=""
 DTB_REL=""
+BASE_DEFCONFIG="defconfig"
 CONFIG_FRAGMENTS=""
 KBUILD_OUT=".out-chroma"
 CROSS_PREFIX="auto"
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --device-dir) DEVICE_DIR="${2:?missing --device-dir}"; shift 2 ;;
     --dtb) DTB_REL="${2:?missing --dtb}"; shift 2 ;;
+    --defconfig) BASE_DEFCONFIG="${2:?missing --defconfig}"; shift 2 ;;
     --configs) CONFIG_FRAGMENTS="${2:-}"; shift 2 ;;
     --out-dir) KBUILD_OUT="${2:?missing --out-dir}"; shift 2 ;;
     --cross) CROSS_PREFIX="${2-}"; shift 2 ;;
@@ -57,7 +60,7 @@ if [[ "$CROSS_PREFIX" == "auto" ]]; then
   fi
 fi
 
-MAKE_ARGS=(ARCH=arm64 "O=$KBUILD_OUT" "-j$JOBS")
+MAKE_ARGS=(ARCH=arm64 "O=$KBUILD_OUT" "-j$JOBS" "LOCALVERSION=${LOCALVERSION-}")
 if [[ -n "$CROSS_PREFIX" ]]; then
   MAKE_ARGS+=("CROSS_COMPILE=$CROSS_PREFIX")
 fi
@@ -65,7 +68,7 @@ fi
 mkdir -p "$KBUILD_OUT" "$DEVICE_DIR/kernel"
 
 if [[ "$SKIP_CONFIG" -eq 0 || ! -f "$KBUILD_OUT/.config" ]]; then
-  make "${MAKE_ARGS[@]}" defconfig
+  make "${MAKE_ARGS[@]}" "$BASE_DEFCONFIG"
   if [[ -n "$CONFIG_FRAGMENTS" ]]; then
     FRAG_PATHS=()
     for frag in $CONFIG_FRAGMENTS; do
@@ -89,6 +92,10 @@ fi
 MOD_STAGE="$(mktemp -d)"
 trap 'rm -rf "$MOD_STAGE"' EXIT
 make "${MAKE_ARGS[@]}" INSTALL_MOD_PATH="$MOD_STAGE" INSTALL_MOD_STRIP=1 modules_install
+rm -f "$MOD_STAGE/lib/modules/$KVER/build" "$MOD_STAGE/lib/modules/$KVER/source"
+if command -v depmod >/dev/null 2>&1; then
+  depmod -a -b "$MOD_STAGE" "$KVER"
+fi
 
 cp -a "$KBUILD_OUT/arch/arm64/boot/Image" "$DEVICE_DIR/kernel/Image"
 cp -a "$DTB_SRC" "$DEVICE_DIR/kernel/$(basename "$DTB_REL")"
