@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  kconfig-and-dtbs:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout linux-chromaos
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex gcc-aarch64-linux-gnu device-tree-compiler \
+            libssl-dev libelf-dev make
+
+      - name: Validate packaging script
+        run: |
+          bash -n scripts/package-chroma.sh
+          bash scripts/package-chroma.sh --help >/dev/null
+
+      - name: Merge Kconfig fragments and compile Piano DTBs
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=.ci-out defconfig
+          ARCH=arm64 KCONFIG_CONFIG=.ci-out/.config ./scripts/kconfig/merge_config.sh -m -O .ci-out \
+            .ci-out/.config \
+            arch/arm64/configs/sm8750-desktop.config \
+            arch/arm64/configs/sm8750-netfilter.config \
+            arch/arm64/configs/sm8750-peripherals.config \
+            arch/arm64/configs/sm8750-waydroid.config \
+            arch/arm64/configs/piano-desktop-diag.config \
+            arch/arm64/configs/piano-persistent.config \
+            arch/arm64/configs/piano-release.config \
+            arch/arm64/configs/chromaos-fydeos.config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=.ci-out olddefconfig
+          grep -q '^CONFIG_ASHMEM_COMPAT=y$' .ci-out/.config
+          grep -q '^CONFIG_NETFILTER_XT_MATCH_QUOTA2=m$' .ci-out/.config
+          grep -q '^CONFIG_LOCALVERSION="-piano-fydeos"$' .ci-out/.config
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=.ci-out \
+            qcom/sm8750-xiaomi-piano-desktop.dtb qcom/sm8750-xiaomi-piano.dtb
+          test -f .ci-out/arch/arm64/boot/dts/qcom/sm8750-xiaomi-piano-desktop.dtb
+          test -f .ci-out/arch/arm64/boot/dts/qcom/sm8750-xiaomi-piano.dtb
