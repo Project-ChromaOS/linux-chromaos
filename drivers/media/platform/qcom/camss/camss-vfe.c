@@ -512,7 +512,17 @@ void vfe_frame_error(struct vfe_device *vfe, int port_id, u32 status, u64 irq_ns
 	output = &vfe->line[port_id].output;
 	spin_lock_irqsave(&vfe->output_lock, flags);
 	if (output->state == VFE_OUTPUT_ON) {
-		output->frame_timeline_error = true;
+		bool frame_active = output->frame_sequence > 0 ||
+				    (output->buf[0] && output->buf[0]->frame_started) ||
+				    (output->buf[1] && output->buf[1]->frame_started);
+
+		/*
+		 * Sensors/CSI-2 TX can emit a pre-SOF partial packet during
+		 * stream startup before the first frame starts; do not latch a
+		 * permanent timeline failure until frame 0 has actually begun.
+		 */
+		if (frame_active)
+			output->frame_timeline_error = true;
 		trace_camss_frame_error(vfe->id, port_id, output->frame_sequence,
 					status, irq_ns);
 	}

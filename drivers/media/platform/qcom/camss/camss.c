@@ -5484,13 +5484,37 @@ static inline bool csiphy_enabled(struct camss *camss, struct csiphy_device *c)
 static int camss_link_entities(struct camss *camss)
 {
 	int i, j, k;
+	int slot = 0;
 	int ret;
 
 	for (i = 0; i < camss->res->csiphy_num; i++) {
-		for (j = 0; j < camss->res->csid_num; j++) {
-			if (!csiphy_enabled(camss, &camss->csiphy[i]))
-				continue;
+		if (!csiphy_enabled(camss, &camss->csiphy[i]))
+			continue;
 
+		if (!camss->ispif && camss->res->version == CAMSS_8750 &&
+		    slot < camss->res->csid_num) {
+			/*
+			 * Give each enabled CSIPHY a dedicated CSID/VFE path so
+			 * multiple sensors (e.g. front & rear) never collide on
+			 * msm_csid0 under libcamera SimplePipeline.
+			 */
+			j = slot++;
+			ret = media_create_pad_link(&camss->csiphy[i].subdev.entity,
+						    MSM_CSIPHY_PAD_SRC,
+						    &camss->csid[j].subdev.entity,
+						    MSM_CSID_PAD_SINK,
+						    0);
+			if (ret < 0) {
+				camss_link_err(camss,
+					       camss->csiphy[i].subdev.entity.name,
+					       camss->csid[j].subdev.entity.name,
+					       ret);
+				return ret;
+			}
+			continue;
+		}
+
+		for (j = 0; j < camss->res->csid_num; j++) {
 			ret = media_create_pad_link(&camss->csiphy[i].subdev.entity,
 						    MSM_CSIPHY_PAD_SRC,
 						    &camss->csid[j].subdev.entity,
@@ -5508,6 +5532,10 @@ static int camss_link_entities(struct camss *camss)
 
 	for (i = 0; i < camss->res->tpg_num; i++) {
 		for (j = 0; j < camss->res->csid_num; j++) {
+			if (!camss->ispif && camss->res->version == CAMSS_8750 &&
+			    j != i)
+				continue;
+
 			ret = media_create_pad_link(&camss->tpg[i].subdev.entity,
 						    MSM_TPG_PAD_SRC,
 						    &camss->csid[j].subdev.entity,
@@ -5561,7 +5589,9 @@ static int camss_link_entities(struct camss *camss)
 				}
 	} else {
 		for (i = 0; i < camss->res->csid_num; i++)
-			for (k = 0; k < camss->res->vfe_num; k++)
+			for (k = 0; k < camss->res->vfe_num; k++) {
+				if (camss->res->version == CAMSS_8750 && k != i)
+					continue;
 				for (j = 0; j < camss->vfe[k].res->line_num; j++) {
 					struct v4l2_subdev *csid = &camss->csid[i].subdev;
 					struct v4l2_subdev *vfe = &camss->vfe[k].line[j].subdev;
@@ -5578,6 +5608,7 @@ static int camss_link_entities(struct camss *camss)
 						return ret;
 					}
 				}
+			}
 	}
 
 	return 0;

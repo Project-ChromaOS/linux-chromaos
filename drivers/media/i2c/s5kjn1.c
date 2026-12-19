@@ -119,6 +119,7 @@ struct s5kjn1 {
 
 	const struct s5kjn1_mode *mode;
 	bool stream_pm_held;	/* The one reference acquired for privacy capture. */
+	bool needs_reset;
 };
 
 static const struct cci_reg_sequence init_array_setting[] = {
@@ -921,6 +922,14 @@ static int s5kjn1_enable_streams(struct v4l2_subdev *sd,
 	if (ret)
 		goto error;
 
+	if (s5kjn1->needs_reset && s5kjn1->reset_gpio) {
+		gpiod_set_value_cansleep(s5kjn1->reset_gpio, 1);
+		usleep_range(2 * USEC_PER_MSEC, 3 * USEC_PER_MSEC);
+		gpiod_set_value_cansleep(s5kjn1->reset_gpio, 0);
+		usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
+		s5kjn1->needs_reset = false;
+	}
+
 	/* Page pointer */
 	cci_write(s5kjn1->regmap, CCI_REG16(0x6028), 0x4000, &ret);
 
@@ -961,7 +970,7 @@ static int s5kjn1_enable_streams(struct v4l2_subdev *sd,
 error:
 	dev_err(s5kjn1->dev, "failed to start streaming: %d\n", ret);
 	if (!privacy || xchg(&s5kjn1->stream_pm_held, false))
-		pm_runtime_put_autosuspend(s5kjn1->dev);
+		pm_runtime_put_sync(s5kjn1->dev);
 
 	return ret;
 }
@@ -982,8 +991,11 @@ static int s5kjn1_disable_streams(struct v4l2_subdev *sd,
 	if (ret)
 		dev_err(s5kjn1->dev, "failed to stop streaming: %d\n", ret);
 
+	/* Ensure the next stream starts from a clean HW reset even if PM stays active. */
+	s5kjn1->needs_reset = true;
+
 	if (!privacy || xchg(&s5kjn1->stream_pm_held, false))
-		pm_runtime_put_autosuspend(s5kjn1->dev);
+		pm_runtime_put_sync(s5kjn1->dev);
 
 	return ret;
 }
@@ -1269,6 +1281,7 @@ static int s5kjn1_power_on(struct device *dev)
 
 	gpiod_set_value_cansleep(s5kjn1->reset_gpio, 0);
 	usleep_range(10 * USEC_PER_MSEC, 15 * USEC_PER_MSEC);
+	s5kjn1->needs_reset = false;
 
 	return 0;
 
@@ -1456,8 +1469,6 @@ static int s5kjn1_probe(struct i2c_client *client)
 		goto subdev_cleanup;
 	}
 
-	pm_runtime_set_autosuspend_delay(s5kjn1->dev, 1000);
-	pm_runtime_use_autosuspend(s5kjn1->dev);
 	pm_runtime_idle(s5kjn1->dev);
 
 	return 0;
