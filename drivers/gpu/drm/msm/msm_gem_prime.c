@@ -17,7 +17,7 @@ struct sg_table *msm_gem_prime_get_sg_table(struct drm_gem_object *obj)
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 	size_t npages = obj->size >> PAGE_SHIFT;
 
-	if (msm_obj->flags & MSM_BO_NO_SHARE)
+	if (msm_obj->flags & (MSM_BO_NO_SHARE | MSM_BO_USERPTR))
 		return ERR_PTR(-EINVAL);
 
 	if (WARN_ON(!msm_obj->pages))  /* should have already pinned! */
@@ -88,7 +88,7 @@ struct drm_gem_object *msm_gem_prime_import_sg_table(struct drm_device *dev,
 
 struct dma_buf *msm_gem_prime_export(struct drm_gem_object *obj, int flags)
 {
-	if (to_msm_bo(obj)->flags & MSM_BO_NO_SHARE)
+	if (to_msm_bo(obj)->flags & (MSM_BO_NO_SHARE | MSM_BO_USERPTR))
 		return ERR_PTR(-EPERM);
 
 	msm_gem_vma_get(obj);
@@ -112,7 +112,7 @@ int msm_gem_prime_pin(struct drm_gem_object *obj)
 	if (drm_gem_is_imported(obj))
 		return 0;
 
-	if (to_msm_bo(obj)->flags & MSM_BO_NO_SHARE)
+	if (to_msm_bo(obj)->flags & (MSM_BO_NO_SHARE | MSM_BO_USERPTR))
 		return -EINVAL;
 
 	return msm_gem_pin_pages_locked(obj);

@@ -41,9 +41,10 @@
  * - 1.11.0 - Add wait boost (MSM_WAIT_FENCE_BOOST, MSM_PREP_BOOST)
  * - 1.12.0 - Add MSM_INFO_SET_METADATA and MSM_INFO_GET_METADATA
  * - 1.13.0 - Add VM_BIND
+ * - 1.14.0 - Add MSM_GEM_USERPTR and MSM_PARAM_USERPTR
  */
 #define MSM_VERSION_MAJOR	1
-#define MSM_VERSION_MINOR	13
+#define MSM_VERSION_MINOR	14
 #define MSM_VERSION_PATCHLEVEL	0
 
 bool dumpstate;
@@ -450,6 +451,21 @@ static int msm_ioctl_gem_new(struct drm_device *dev, void *data,
 
 	return msm_gem_new_handle(dev, file, args->size,
 			args->flags, &args->handle, NULL);
+}
+
+static int msm_ioctl_gem_userptr(struct drm_device *dev, void *data,
+		struct drm_file *file)
+{
+	struct drm_msm_gem_userptr *args = data;
+
+	if (args->flags & ~MSM_USERPTR_FLAGS)
+		return -EINVAL;
+
+	if (should_fail(&fail_gem_alloc, args->size))
+		return -ENOMEM;
+
+	return msm_gem_new_userptr_handle(dev, file, args->userptr,
+			args->size, args->flags, &args->handle);
 }
 
 static inline ktime_t to_ktime(struct drm_msm_timespec timeout)
@@ -892,6 +908,7 @@ static const struct drm_ioctl_desc msm_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(MSM_SUBMITQUEUE_QUERY, msm_ioctl_submitqueue_query, DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_VM_BIND,      msm_ioctl_vm_bind,      DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(MSM_PERFCNTR_CONFIG,   msm_ioctl_perfcntr_config,    DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(MSM_GEM_USERPTR,  msm_ioctl_gem_userptr,  DRM_RENDER_ALLOW),
 };
 
 static void msm_show_fdinfo(struct drm_printer *p, struct drm_file *file)

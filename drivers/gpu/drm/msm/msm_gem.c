@@ -5,11 +5,14 @@
  */
 
 #include <linux/dma-map-ops.h>
+#include <linux/mm.h>
+#include <linux/overflow.h>
 #include <linux/vmalloc.h>
 #include <linux/spinlock.h>
 #include <linux/shmem_fs.h>
 #include <linux/dma-buf.h>
 #include <linux/pagemap.h>
+#include <linux/uaccess.h>
 
 #include <drm/drm_dumb_buffers.h>
 #include <drm/drm_prime.h>
@@ -164,7 +167,7 @@ static void update_lru_active(struct drm_gem_object *obj)
 
 	GEM_WARN_ON(!is_resident(msm_obj));
 
-	if (msm_obj->pin_count) {
+	if (msm_obj->pin_count || (msm_obj->flags & MSM_BO_USERPTR)) {
 		drm_gem_lru_move_tail_locked(&priv->lru.pinned, obj);
 	} else if (msm_obj->madv == MSM_MADV_WILLNEED) {
 		drm_gem_lru_move_tail_locked(&priv->lru.willneed, obj);
@@ -213,6 +216,9 @@ static struct page **get_pages(struct drm_gem_object *obj)
 		struct drm_device *dev = obj->dev;
 		struct page **p;
 		size_t npages = obj->size >> PAGE_SHIFT;
+
+		if (drm_WARN_ON_ONCE(dev, msm_obj->flags & MSM_BO_USERPTR))
+			return ERR_PTR(-EINVAL);
 
 		p = drm_gem_get_pages(obj);
 
@@ -272,9 +278,16 @@ static void put_pages(struct drm_gem_object *obj)
 			msm_obj->sgt = NULL;
 		}
 
-		update_device_mem(obj->dev->dev_private, -obj->size);
+		if (msm_obj->flags & MSM_BO_USERPTR) {
+			size_t npages = obj->size >> PAGE_SHIFT;
 
-		drm_gem_put_pages(obj, msm_obj->pages, true, false);
+			unpin_user_pages_dirty_lock(msm_obj->pages, npages,
+					!(msm_obj->flags & MSM_BO_GPU_READONLY));
+			kvfree(msm_obj->pages);
+		} else {
+			update_device_mem(obj->dev->dev_private, -obj->size);
+			drm_gem_put_pages(obj, msm_obj->pages, true, false);
+		}
 
 		msm_obj->pages = NULL;
 		update_lru(obj);
@@ -849,6 +862,9 @@ int msm_gem_madvise(struct drm_gem_object *obj, unsigned madv)
 	struct drm_device *dev = obj->dev;
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 
+	if (msm_obj->flags & MSM_BO_USERPTR)
+		return -EINVAL;
+
 	msm_gem_lock(obj);
 
 	mutex_lock(&dev->gem_lru_mutex);
@@ -1169,6 +1185,9 @@ static int msm_gem_object_mmap(struct drm_gem_object *obj, struct vm_area_struct
 {
 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
 
+	if (msm_obj->flags & MSM_BO_USERPTR)
+		return -EINVAL;
+
 	if (drm_gem_is_imported(obj)) {
 		int ret;
 
@@ -1303,7 +1322,7 @@ static int msm_gem_init_bookkeeping(struct drm_gem_object *obj)
 {
 	struct msm_drm_private *priv = obj->dev->dev_private;
 
-	if (drm_gem_is_imported(obj)) {
+	if (drm_gem_is_imported(obj) || (to_msm_bo(obj)->flags & MSM_BO_USERPTR)) {
 		drm_gem_lru_move_tail(&priv->lru.pinned, obj);
 	} else {
 		drm_gem_lru_move_tail(&priv->lru.unbacked, obj);
@@ -1361,6 +1380,92 @@ fail:
 	drm_gem_object_put(obj);
 	return ERR_PTR(ret);
 }
+
+int msm_gem_new_userptr_handle(struct drm_device *dev, struct drm_file *file,
+			       uint64_t userptr, uint64_t size, uint32_t flags,
+			       uint32_t *handle)
+{
+	struct msm_drm_private *priv = dev->dev_private;
+	struct drm_gem_object *obj = NULL;
+	struct page **pages;
+	struct sg_table *sgt;
+	uint64_t end;
+	uint32_t bo_flags;
+	long pinned;
+	int npages;
+	int ret;
+
+	if (!priv || !priv->gpu || !priv->has_cached_coherent)
+		return -ENODEV;
+
+	if (flags & ~MSM_USERPTR_FLAGS)
+		return -EINVAL;
+
+	if (!userptr || !PAGE_ALIGNED(userptr) || !size || !PAGE_ALIGNED(size))
+		return -EINVAL;
+
+	if ((size >> PAGE_SHIFT) > INT_MAX)
+		return -EINVAL;
+
+	if (check_add_overflow(userptr, size, &end) ||
+	    !access_ok((const void __user *)(uintptr_t)userptr, size))
+		return -EFAULT;
+
+	npages = (int)(size >> PAGE_SHIFT);
+	pages = kvmalloc_array(npages, sizeof(*pages), GFP_KERNEL);
+	if (!pages)
+		return -ENOMEM;
+
+	pinned = pin_user_pages_fast((unsigned long)userptr, npages,
+				     FOLL_LONGTERM |
+				     ((flags & MSM_USERPTR_READONLY) ? 0 : FOLL_WRITE),
+				     pages);
+	if (pinned != npages) {
+		if (pinned > 0)
+			unpin_user_pages(pages, pinned);
+		kvfree(pages);
+		return pinned < 0 ? (int)pinned : -EFAULT;
+	}
+
+	sgt = drm_prime_pages_to_sg(dev, pages, npages);
+	if (IS_ERR(sgt)) {
+		ret = PTR_ERR(sgt);
+		goto err_unpin;
+	}
+
+	bo_flags = MSM_BO_USERPTR | MSM_BO_CACHED_COHERENT;
+	if (flags & MSM_USERPTR_READONLY)
+		bo_flags |= MSM_BO_GPU_READONLY;
+
+	ret = msm_gem_new_impl(dev, bo_flags, &obj);
+	if (ret) {
+		sg_free_table(sgt);
+		kfree(sgt);
+		goto err_unpin;
+	}
+
+	drm_gem_private_object_init(dev, obj, size);
+	to_msm_bo(obj)->pages = pages;
+	to_msm_bo(obj)->sgt = sgt;
+
+	ret = msm_gem_init_bookkeeping(obj);
+	if (ret) {
+		drm_gem_object_put(obj);
+		return ret;
+	}
+
+	msm_gem_object_set_name(obj, "userptr");
+
+	ret = drm_gem_handle_create(file, obj, handle);
+	drm_gem_object_put(obj);
+	return ret;
+
+err_unpin:
+	unpin_user_pages(pages, npages);
+	kvfree(pages);
+	return ret;
+}
+
 
 struct drm_gem_object *msm_gem_import(struct drm_device *dev,
 				      struct dma_buf_attachment *attach,

@@ -483,6 +483,11 @@ unlock_timestamp:
 		*value = !!(adreno_gpu->funcs->aqe_is_enabled &&
 			    adreno_gpu->funcs->aqe_is_enabled(adreno_gpu));
 		return 0;
+	case MSM_PARAM_USERPTR: {
+		struct msm_drm_private *priv = drm->dev_private;
+		*value = !!priv->has_cached_coherent;
+		return 0;
+	}
 	default:
 		return UERR(EINVAL, drm, "%s: invalid param: %u", gpu->name, param);
 	}

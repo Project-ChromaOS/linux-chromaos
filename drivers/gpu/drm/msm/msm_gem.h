@@ -23,6 +23,7 @@
 /* Additional internal-use only BO flags: */
 #define MSM_BO_STOLEN        0x10000000    /* try to use stolen/splash memory */
 #define MSM_BO_MAP_PRIV      0x20000000    /* use IOMMU_PRIV when mapping */
+#define MSM_BO_USERPTR       0x40000000    /* backed by pinned userspace pages */
 
 /**
  * struct msm_gem_vm_log_entry - An entry in the VM log
@@ -298,6 +299,8 @@ int msm_gem_cpu_prep(struct drm_gem_object *obj, uint32_t op, ktime_t *timeout);
 int msm_gem_cpu_fini(struct drm_gem_object *obj);
 int msm_gem_new_handle(struct drm_device *dev, struct drm_file *file,
 		size_t size, uint32_t flags, uint32_t *handle, char *name);
+int msm_gem_new_userptr_handle(struct drm_device *dev, struct drm_file *file,
+		uint64_t userptr, uint64_t size, uint32_t flags, uint32_t *handle);
 struct drm_gem_object *msm_gem_new(struct drm_device *dev,
 		size_t size, uint32_t flags, struct drm_gem_object *r_obj);
 void *msm_gem_kernel_new(struct drm_device *dev, size_t size, uint32_t flags,
@@ -399,10 +402,11 @@ msm_gem_assert_locked(struct drm_gem_object *obj)
 	);
 }
 
-/* imported/exported objects are not purgeable: */
+/* imported/exported/userptr objects are not purgeable: */
 static inline bool is_unpurgeable(struct msm_gem_object *msm_obj)
 {
-	return drm_gem_is_imported(&msm_obj->base) || msm_obj->pin_count;
+	return drm_gem_is_imported(&msm_obj->base) || msm_obj->pin_count ||
+	       (msm_obj->flags & MSM_BO_USERPTR);
 }
 
 static inline bool is_purgeable(struct msm_gem_object *msm_obj)
