@@ -6395,7 +6395,7 @@ static int xiaomi_mca_check_sleep(struct device *dev)
 	struct xiaomi_mca *mca = dev_get_drvdata(dev);
 
 	guard(spinlock_irqsave)(&mca->rx_lock);
-	return mca->charge_awake || mca->input_pending || READ_ONCE(mca->connector.tripped) ? -EBUSY : 0;
+	return mca->input_pending || READ_ONCE(mca->connector.tripped) ? -EBUSY : 0;
 }
 
 /*
@@ -6423,6 +6423,8 @@ static int xiaomi_mca_prepare(struct device *dev)
 				dev_err(dev, "cannot quiesce charging for system sleep: %d\n", ret);
 		}
 		if (!ret) {
+			scoped_guard(spinlock_irqsave, &mca->rx_lock)
+				xiaomi_mca_charge_wake_locked(mca, false);
 			scoped_guard(mutex, &mca->transfer_lock)
 				mca->sleeping = true;
 			mca->last_valid = false;
