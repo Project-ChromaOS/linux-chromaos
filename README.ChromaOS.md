@@ -9,7 +9,7 @@ Make sure your toolchain includes `aarch64-linux-gnu-gcc` (when cross-compiling)
 Use [`scripts/package-chroma.sh`](scripts/package-chroma.sh) to merge `defconfig` plus SoC/board/FydeOS config fragments, compile `Image`, `dtbs`, and modules, run `depmod`, and write `kernel/Image`, `kernel/<board>.dtb`, and `kernel/modules.tar.zst` directly into your device repo:
 
 ```bash
-# Example: Xiaomi Pad 8 Pro (piano / SM8750, 7.4.0-piano-fydeos)
+# Example: Xiaomi Pad 8 Pro (piano / SM8750, 7.4.0-chromaos)
 bash scripts/package-chroma.sh \
   --device-dir ../device-xiaomi-piano \
   --dtb qcom/sm8750-xiaomi-piano-desktop.dtb \

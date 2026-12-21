@@ -44,7 +44,7 @@ jobs:
           make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=.ci-out olddefconfig
           grep -q '^CONFIG_ASHMEM_COMPAT=y$' .ci-out/.config
           grep -q '^CONFIG_NETFILTER_XT_MATCH_QUOTA2=m$' .ci-out/.config
-          grep -q '^CONFIG_LOCALVERSION="-piano-fydeos"$' .ci-out/.config
+          grep -q '^CONFIG_LOCALVERSION="-chromaos"$' .ci-out/.config
           make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=.ci-out \
             qcom/sm8750-xiaomi-piano-desktop.dtb qcom/sm8750-xiaomi-piano.dtb
           test -f .ci-out/arch/arm64/boot/dts/qcom/sm8750-xiaomi-piano-desktop.dtb
