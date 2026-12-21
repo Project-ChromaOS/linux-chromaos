@@ -1368,7 +1368,8 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 			ucsi_set_mode(con, TYPEC_MODE_AUDIO);
 			break;
 		default:
-			if (UCSI_CONSTAT(con, PARTNER_FLAG_USB))
+			if (UCSI_CONSTAT(con, PARTNER_FLAG_USB) &&
+			    !UCSI_CONSTAT(con, PARTNER_FLAG_ALT_MODE))
 				ucsi_set_mode(con, TYPEC_STATE_USB);
 		}
 
