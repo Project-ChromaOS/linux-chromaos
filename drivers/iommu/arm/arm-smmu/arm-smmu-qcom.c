@@ -10,6 +10,7 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/workqueue.h>
 
 #include "arm-smmu.h"
 #include "arm-smmu-qcom.h"
@@ -61,6 +62,8 @@ static const struct of_device_id qcom_smmu_actlr_client_of_match[] = {
 			.data = (const void *) (PREFETCH_SHALLOW | CPRE | CMTLB) },
 	{ .compatible = "qcom,sm6350-mdss",
 			.data = (const void *) (PREFETCH_SHALLOW | CPRE | CMTLB) },
+	{ .compatible = "qcom,sm7325-venus-encoder",
+			.data = (const void *)(PREFETCH_SHALLOW | CPRE | CMTLB) },
 	{ .compatible = "qcom,sm8150-mdss",
 			.data = (const void *) (PREFETCH_SHALLOW | CPRE | CMTLB) },
 	{ .compatible = "qcom,sm8250-mdss",
@@ -431,6 +434,91 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 	{ }
 };
 
+/*
+ * SM7325 uses a separate stream to fetch the encoder's register program.
+ * Its page walker needs read access to the translation tables, while the
+ * host must retain write access. Keep the reclaim work outside the table
+ * itself and allocate it up front since table removal can be atomic.
+ */
+struct qcom_nonpixel_table {
+	struct work_struct reclaim;
+	struct device *dev;
+	struct page *page;
+	size_t size;
+	u64 owners;
+};
+
+static void qcom_nonpixel_reclaim(struct work_struct *work)
+{
+	const struct qcom_scm_vmperm host = { QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX };
+	struct qcom_nonpixel_table *table;
+	int ret;
+
+	table = container_of(work, struct qcom_nonpixel_table, reclaim);
+	ret = qcom_scm_assign_mem(page_to_phys(table->page), table->size,
+				  &table->owners, &host, 1);
+	if (ret)
+		dev_err_ratelimited(table->dev, "Non-pixel table reclaim failed, retaining pages: %d\n",
+				    ret);
+	else
+		__free_pages(table->page, get_order(table->size));
+
+	put_device(table->dev);
+	kfree(table);
+}
+
+static void *qcom_nonpixel_alloc_table(void *cookie, size_t size, gfp_t gfp)
+{
+	const struct qcom_scm_vmperm access[] = {
+		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
+		{ QCOM_SCM_VMID_CP_NON_PIXEL, QCOM_SCM_PERM_READ },
+	};
+	struct arm_smmu_domain *domain = cookie;
+	struct qcom_nonpixel_table *table;
+	unsigned int order = get_order(size);
+	int ret;
+
+	if (!gfpflags_allow_blocking(gfp))
+		return NULL;
+
+	table = kmalloc_obj(*table, gfp);
+	if (!table)
+		return NULL;
+
+	table->page = alloc_pages(gfp | __GFP_ZERO, order);
+	if (!table->page)
+		goto free_table;
+
+	table->size = PAGE_SIZE << order;
+	table->owners = BIT_ULL(QCOM_SCM_VMID_HLOS);
+	ret = qcom_scm_assign_mem(page_to_phys(table->page), table->size,
+				  &table->owners, access, ARRAY_SIZE(access));
+	if (ret) {
+		__free_pages(table->page, order);
+		goto free_table;
+	}
+
+	INIT_WORK(&table->reclaim, qcom_nonpixel_reclaim);
+	table->dev = get_device(domain->smmu->dev);
+	set_page_private(table->page, (unsigned long)table);
+	return page_address(table->page);
+
+free_table:
+	kfree(table);
+	return NULL;
+}
+
+static void qcom_nonpixel_free_table(void *cookie, void *pages, size_t size)
+{
+	struct arm_smmu_domain *domain = cookie;
+	struct qcom_smmu *qsmmu = to_qcom_smmu(domain->smmu);
+	struct page *page = virt_to_page(pages);
+	struct qcom_nonpixel_table *table = (void *)page_private(page);
+
+	set_page_private(page, 0);
+	queue_work(qsmmu->nonpixel_wq, &table->reclaim);
+}
+
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
@@ -438,6 +526,14 @@ static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
 	const struct of_device_id *client_match;
 	int cbndx = smmu_domain->cfg.cbndx;
+
+	if (of_device_is_compatible(dev->of_node, "qcom,sm7325-venus-encoder")) {
+		if (!qsmmu->nonpixel_wq || smmu_domain->stage != ARM_SMMU_DOMAIN_S1)
+			return -ENODEV;
+
+		pgtbl_cfg->alloc = qcom_nonpixel_alloc_table;
+		pgtbl_cfg->free = qcom_nonpixel_free_table;
+	}
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
 
@@ -713,6 +809,13 @@ static struct arm_smmu_device *qcom_smmu_create(struct arm_smmu_device *smmu,
 
 	qsmmu->smmu.impl = impl;
 	qsmmu->data = data;
+	qsmmu->nonpixel_wq = NULL;
+	if (of_machine_is_compatible("qcom,sm7325") &&
+	    of_device_is_compatible(np, "qcom,sc7280-smmu-500") &&
+	    !of_device_is_compatible(np, "qcom,adreno-smmu"))
+		qsmmu->nonpixel_wq = devm_alloc_ordered_workqueue(qsmmu->smmu.dev,
+								  "qcom-nonpixel",
+								  WQ_MEM_RECLAIM);
 
 	return &qsmmu->smmu;
 }
