@@ -21,7 +21,10 @@
 
 /*****************************************************************************/
 
+#include <linux/anon_inodes.h>
+#include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/kref.h>
 #include <linux/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
@@ -58,6 +61,8 @@
 /* Mutual exclusion for ps->list in resume vs. release and remove */
 static DEFINE_MUTEX(usbfs_mutex);
 
+struct usbfs_grant;
+
 struct usb_dev_state {
 	struct list_head list;      /* state list */
 	struct usb_device *dev;
@@ -78,7 +83,30 @@ struct usb_dev_state {
 	int not_yet_resumed;
 	bool suspend_allowed;
 	bool privileges_dropped;
+#ifdef CONFIG_USBFS_LEASE
+	struct usbfs_grant *grant;
+	struct list_head grant_entry;
+	struct usb_anchor blocking;
+#endif
 };
+
+#ifdef CONFIG_USBFS_LEASE
+struct usbfs_grant {
+	struct kref ref;
+	struct list_head registry;
+	struct list_head clients;
+	struct file *alias;
+	struct usb_device *dev;
+	int configuration;
+	unsigned long mask;
+	bool revoked;
+};
+
+static LIST_HEAD(usbfs_grants);
+static DEFINE_MUTEX(usbfs_grants_lock);
+static dev_t usbfs_alias_devt;
+static struct cdev usbfs_alias_cdev;
+#endif
 
 struct usb_memory {
 	struct list_head memlist;
@@ -181,6 +209,27 @@ static int connected(struct usb_dev_state *ps)
 {
 	return (!list_empty(&ps->list) &&
 			ps->dev->state != USB_STATE_NOTATTACHED);
+}
+
+#ifdef CONFIG_USBFS_LEASE
+static bool usbfs_grant_active(const struct usbfs_grant *grant)
+{
+	struct usb_device *dev = grant->dev;
+
+	return !grant->revoked && dev->state != USB_STATE_NOTATTACHED &&
+	       dev->authorized && dev->actconfig &&
+	       dev->actconfig->desc.bConfigurationValue == grant->configuration;
+}
+#endif
+
+/* Called under the USB device lock, including after a blocking transfer. */
+static bool usbfs_lease_ended(struct usb_dev_state *ps)
+{
+#ifdef CONFIG_USBFS_LEASE
+	return ps->grant && !usbfs_grant_active(ps->grant);
+#else
+	return false;
+#endif
 }
 
 static void dec_usb_memory_use_count(struct usb_memory *usbm, int *count)
@@ -320,7 +369,7 @@ static ssize_t usbdev_read(struct file *file, char __user *buf, size_t nbytes,
 
 	pos = *ppos;
 	usb_lock_device(dev);
-	if (!connected(ps)) {
+	if (!connected(ps) || usbfs_lease_ended(ps)) {
 		ret = -ENODEV;
 		goto err;
 	} else if (pos < 0) {
@@ -888,6 +937,13 @@ static int check_ctrlrecip(struct usb_dev_state *ps, unsigned int requesttype,
 	 && ps->dev->state != USB_STATE_ADDRESS
 	 && ps->dev->state != USB_STATE_CONFIGURED)
 		return -EHOSTUNREACH;
+#ifdef CONFIG_USBFS_LEASE
+	/* Interface numbers are only stable within the authorized configuration. */
+	if (ps->grant && (requesttype & USB_TYPE_MASK) == USB_TYPE_STANDARD &&
+	    (requesttype & USB_RECIP_MASK) == USB_RECIP_DEVICE &&
+	    !(requesttype & USB_DIR_IN) && request == USB_REQ_SET_CONFIGURATION)
+		return -EACCES;
+#endif
 	if (USB_TYPE_VENDOR == (USB_TYPE_MASK & requesttype))
 		return 0;
 
@@ -1032,36 +1088,37 @@ static struct usb_device *usbdev_lookup_by_devt(dev_t devt)
 /*
  * file operations
  */
-static int usbdev_open(struct inode *inode, struct file *file)
+/* The caller holds the device lock and owns its reference on success. */
+static int usbdev_open_device(struct file *file, struct usb_device *dev,
+			      struct usbfs_grant *grant)
 {
-	struct usb_device *dev = NULL;
 	struct usb_dev_state *ps;
 	int ret;
 
-	ret = -ENOMEM;
+	if (dev->state == USB_STATE_NOTATTACHED)
+		return -ENODEV;
+
 	ps = kzalloc_obj(struct usb_dev_state);
 	if (!ps)
-		goto out_free_ps;
-
-	ret = -ENODEV;
-
-	/* usbdev device-node */
-	if (imajor(inode) == USB_DEVICE_MAJOR)
-		dev = usbdev_lookup_by_devt(inode->i_rdev);
-	if (!dev)
-		goto out_free_ps;
-
-	usb_lock_device(dev);
-	if (dev->state == USB_STATE_NOTATTACHED)
-		goto out_unlock_device;
+		return -ENOMEM;
 
 	ret = usb_autoresume_device(dev);
 	if (ret)
-		goto out_unlock_device;
+		goto out_free_ps;
 
 	ps->dev = dev;
 	ps->file = file;
 	ps->interface_allowed_mask = 0xFFFFFFFF; /* 32 bits */
+#ifdef CONFIG_USBFS_LEASE
+	if (grant) {
+		ps->grant = grant;
+		ps->interface_allowed_mask = grant->mask;
+		/* A lease never delegates driver detach or driver-specific ioctls. */
+		ps->privileges_dropped = true;
+		init_usb_anchor(&ps->blocking);
+		list_add_tail(&ps->grant_entry, &grant->clients);
+	}
+#endif
 	spin_lock_init(&ps->lock);
 	INIT_LIST_HEAD(&ps->list);
 	INIT_LIST_HEAD(&ps->async_pending);
@@ -1076,39 +1133,74 @@ static int usbdev_open(struct inode *inode, struct file *file)
 	/* Can't race with resume; the device is already active */
 	list_add_tail(&ps->list, &dev->filelist);
 	file->private_data = ps;
-	usb_unlock_device(dev);
 	snoop(&dev->dev, "opened by process %d: %s\n", task_pid_nr(current),
 			current->comm);
-	return ret;
+	return 0;
 
- out_unlock_device:
-	usb_unlock_device(dev);
-	usb_put_dev(dev);
  out_free_ps:
 	kfree(ps);
 	return ret;
 }
 
+static int usbdev_open(struct inode *inode, struct file *file)
+{
+	struct usb_device *dev;
+	int ret;
+
+	if (imajor(inode) != USB_DEVICE_MAJOR)
+		return -ENODEV;
+	dev = usbdev_lookup_by_devt(inode->i_rdev);
+	if (!dev)
+		return -ENODEV;
+
+	usb_lock_device(dev);
+	ret = usbdev_open_device(file, dev, NULL);
+	usb_unlock_device(dev);
+	if (ret)
+		usb_put_dev(dev);
+	return ret;
+}
+
+static void release_all_interfaces(struct usb_dev_state *ps)
+{
+	unsigned int ifnum;
+
+	for (ifnum = 0; ps->ifclaimed && ifnum < BITS_PER_LONG; ifnum++) {
+		if (test_bit(ifnum, &ps->ifclaimed))
+			releaseintf(ps, ifnum);
+	}
+}
+
+#ifdef CONFIG_USBFS_LEASE
+static void usbfs_grant_free(struct kref *ref)
+{
+	struct usbfs_grant *grant = container_of(ref, struct usbfs_grant, ref);
+
+	fput(grant->alias);
+	usb_put_dev(grant->dev);
+	kfree(grant);
+}
+#endif
+
 static int usbdev_release(struct inode *inode, struct file *file)
 {
 	struct usb_dev_state *ps = file->private_data;
 	struct usb_device *dev = ps->dev;
-	unsigned int ifnum;
 	struct async *as;
 
 	usb_lock_device(dev);
 	usb_hub_release_all_ports(dev, ps);
+#ifdef CONFIG_USBFS_LEASE
+	if (ps->grant)
+		list_del(&ps->grant_entry);
+#endif
 
 	/* Protect against simultaneous resume */
 	mutex_lock(&usbfs_mutex);
 	list_del_init(&ps->list);
 	mutex_unlock(&usbfs_mutex);
 
-	for (ifnum = 0; ps->ifclaimed && ifnum < 8*sizeof(ps->ifclaimed);
-			ifnum++) {
-		if (test_bit(ifnum, &ps->ifclaimed))
-			releaseintf(ps, ifnum);
-	}
+	release_all_interfaces(ps);
 	destroy_all_async(ps);
 	if (!ps->suspend_allowed)
 		usb_autosuspend_device(dev);
@@ -1122,6 +1214,10 @@ static int usbdev_release(struct inode *inode, struct file *file)
 		as = async_getcompleted(ps);
 	}
 	usb_put_dev(dev);
+#ifdef CONFIG_USBFS_LEASE
+	if (ps->grant)
+		kref_put(&ps->grant->ref, usbfs_grant_free);
+#endif
 
 	kfree(ps);
 	return 0;
@@ -1136,8 +1232,8 @@ static void usbfs_blocking_completion(struct urb *urb)
  * Much like usb_start_wait_urb, but returns status separately from
  * actual_length and uses a killable wait.
  */
-static int usbfs_start_wait_urb(struct urb *urb, int timeout,
-		unsigned int *actlen)
+static int usbfs_start_wait_urb(struct usb_dev_state *ps, struct urb *urb,
+			       int timeout, unsigned int *actlen)
 {
 	DECLARE_COMPLETION_ONSTACK(ctx);
 	unsigned long expire;
@@ -1146,7 +1242,23 @@ static int usbfs_start_wait_urb(struct urb *urb, int timeout,
 	urb->context = &ctx;
 	urb->complete = usbfs_blocking_completion;
 	*actlen = 0;
-	rc = usb_submit_urb(urb, GFP_KERNEL);
+
+#ifdef CONFIG_USBFS_LEASE
+	if (ps->grant) {
+		/* Serialize submission with revocation, but never hold the
+		 * device lock while waiting for the transfer to complete.
+		 */
+		usb_anchor_urb(urb, &ps->blocking);
+		rc = usb_submit_urb(urb, GFP_KERNEL);
+		if (rc)
+			usb_unanchor_urb(urb);
+		usb_unlock_device(ps->dev);
+	} else
+#endif
+	{
+		usb_unlock_device(ps->dev);
+		rc = usb_submit_urb(urb, GFP_KERNEL);
+	}
 	if (unlikely(rc))
 		return rc;
 
@@ -1219,14 +1331,17 @@ static int do_proc_control(struct usb_dev_state *ps,
 				wLength, NULL, NULL);
 		snoop_urb(dev, NULL, pipe, wLength, tmo, SUBMIT, NULL, 0);
 
-		usb_unlock_device(dev);
-		i = usbfs_start_wait_urb(urb, tmo, &actlen);
+		i = usbfs_start_wait_urb(ps, urb, tmo, &actlen);
 
 		/* Linger a bit, prior to the next control message. */
 		if (dev->quirks & USB_QUIRK_DELAY_CTRL_MSG)
 			msleep(200);
 		usb_lock_device(dev);
 		snoop_urb(dev, NULL, pipe, actlen, i, COMPLETE, tbuf, actlen);
+		if (usbfs_lease_ended(ps)) {
+			ret = -ENODEV;
+			goto done;
+		}
 		if (!i && actlen) {
 			if (copy_to_user(ctrl->data, tbuf, actlen)) {
 				ret = -EFAULT;
@@ -1245,8 +1360,7 @@ static int do_proc_control(struct usb_dev_state *ps,
 				wLength, NULL, NULL);
 		snoop_urb(dev, NULL, pipe, wLength, tmo, SUBMIT, tbuf, wLength);
 
-		usb_unlock_device(dev);
-		i = usbfs_start_wait_urb(urb, tmo, &actlen);
+		i = usbfs_start_wait_urb(ps, urb, tmo, &actlen);
 
 		/* Linger a bit, prior to the next control message. */
 		if (dev->quirks & USB_QUIRK_DELAY_CTRL_MSG)
@@ -1254,6 +1368,8 @@ static int do_proc_control(struct usb_dev_state *ps,
 		usb_lock_device(dev);
 		snoop_urb(dev, NULL, pipe, actlen, i, COMPLETE, NULL, 0);
 	}
+	if (usbfs_lease_ended(ps))
+		i = -ENODEV;
 	if (i < 0 && i != -EPIPE) {
 		dev_printk(KERN_DEBUG, &dev->dev, "usbfs: USBDEVFS_CONTROL "
 			   "failed cmd %s rqt %u rq %u len %u ret %d\n",
@@ -1337,11 +1453,14 @@ static int do_proc_bulk(struct usb_dev_state *ps,
 	if (bulk->ep & 0x80) {
 		snoop_urb(dev, NULL, pipe, len1, tmo, SUBMIT, NULL, 0);
 
-		usb_unlock_device(dev);
-		i = usbfs_start_wait_urb(urb, tmo, &len2);
+		i = usbfs_start_wait_urb(ps, urb, tmo, &len2);
 		usb_lock_device(dev);
 		snoop_urb(dev, NULL, pipe, len2, i, COMPLETE, tbuf, len2);
 
+		if (usbfs_lease_ended(ps)) {
+			ret = -ENODEV;
+			goto done;
+		}
 		if (!i && len2) {
 			if (copy_to_user(bulk->data, tbuf, len2)) {
 				ret = -EFAULT;
@@ -1357,12 +1476,11 @@ static int do_proc_bulk(struct usb_dev_state *ps,
 		}
 		snoop_urb(dev, NULL, pipe, len1, tmo, SUBMIT, tbuf, len1);
 
-		usb_unlock_device(dev);
-		i = usbfs_start_wait_urb(urb, tmo, &len2);
+		i = usbfs_start_wait_urb(ps, urb, tmo, &len2);
 		usb_lock_device(dev);
 		snoop_urb(dev, NULL, pipe, len2, i, COMPLETE, NULL, 0);
 	}
-	ret = (i < 0 ? i : len2);
+	ret = usbfs_lease_ended(ps) ? -ENODEV : (i < 0 ? i : len2);
  done:
 	usb_free_urb(urb);
 	kfree(tbuf);
@@ -1553,6 +1671,10 @@ static int proc_setconfig(struct usb_dev_state *ps, void __user *arg)
 		return -EFAULT;
 
 	actconfig = ps->dev->actconfig;
+#ifdef CONFIG_USBFS_LEASE
+	if (ps->grant)
+		return actconfig && actconfig->desc.bConfigurationValue == u ? 0 : -EACCES;
+#endif
 
 	/* Don't touch the device if any interfaces are claimed.
 	 * It could interfere with other drivers' operations, and if
@@ -2448,9 +2570,11 @@ static int proc_get_capabilities(struct usb_dev_state *ps, void __user *arg)
 	__u32 caps;
 
 	caps = USBDEVFS_CAP_ZERO_PACKET | USBDEVFS_CAP_NO_PACKET_SIZE_LIM |
-			USBDEVFS_CAP_REAP_AFTER_DISCONNECT | USBDEVFS_CAP_MMAP |
+			USBDEVFS_CAP_REAP_AFTER_DISCONNECT |
 			USBDEVFS_CAP_DROP_PRIVILEGES |
 			USBDEVFS_CAP_CONNINFO_EX | MAYBE_CAP_SUSPEND;
+	if (ps->file->f_op->mmap)
+		caps |= USBDEVFS_CAP_MMAP;
 	if (!ps->dev->bus->no_stop_on_short)
 		caps |= USBDEVFS_CAP_BULK_CONTINUATION;
 	if (ps->dev->bus->sg_tablesize)
@@ -2591,8 +2715,156 @@ static int proc_wait_for_resume(struct usb_dev_state *ps)
 
 	if (ret != 0)
 		return -EINTR;
+	if (usbfs_lease_ended(ps))
+		return -ENODEV;
 	return proc_forbid_suspend(ps);
 }
+
+#ifdef CONFIG_USBFS_LEASE
+static int usbfs_alias_open(struct inode *inode, struct file *file)
+{
+	struct usbfs_grant *grant, *match = NULL;
+	int ret = -ENODEV;
+
+	mutex_lock(&usbfs_grants_lock);
+	list_for_each_entry(grant, &usbfs_grants, registry) {
+		if (file_inode(grant->alias) == inode) {
+			match = grant;
+			kref_get(&match->ref);
+			break;
+		}
+	}
+	mutex_unlock(&usbfs_grants_lock);
+	if (!match)
+		return ret;
+
+	usb_lock_device(match->dev);
+	if (usbfs_grant_active(match)) {
+		usb_get_dev(match->dev);
+		ret = usbdev_open_device(file, match->dev, match);
+		if (ret)
+			usb_put_dev(match->dev);
+	}
+	usb_unlock_device(match->dev);
+	if (ret)
+		kref_put(&match->ref, usbfs_grant_free);
+	return ret;
+}
+
+static void usbfs_revoke(struct usbfs_grant *grant)
+{
+	struct usb_dev_state *ps;
+
+	usb_lock_device(grant->dev);
+	if (grant->revoked)
+		goto unlock;
+	grant->revoked = true;
+	mutex_lock(&usbfs_grants_lock);
+	list_del_init(&grant->registry);
+	mutex_unlock(&usbfs_grants_lock);
+	list_for_each_entry(ps, &grant->clients, grant_entry) {
+		bool notify;
+
+		mutex_lock(&usbfs_mutex);
+		notify = !list_empty(&ps->list);
+		list_del_init(&ps->list);
+		mutex_unlock(&usbfs_mutex);
+		usb_kill_anchored_urbs(&ps->blocking);
+		release_all_interfaces(ps);
+		destroy_all_async(ps);
+		if (!ps->suspend_allowed) {
+			usb_autosuspend_device(ps->dev);
+			ps->suspend_allowed = true;
+		}
+		wake_up_all(&ps->wait);
+		WRITE_ONCE(ps->not_yet_resumed, 0);
+		wake_up_all(&ps->wait_for_resume);
+		if (notify && ps->discsignr)
+			kill_pid_usb_asyncio(ps->discsignr, EPIPE, ps->disccontext,
+					     ps->disc_pid, ps->cred);
+	}
+unlock:
+	usb_unlock_device(grant->dev);
+}
+
+static long usbfs_lease_ioctl(struct file *file, unsigned int cmd,
+			      unsigned long arg)
+{
+	if (cmd != USBDEVFS_REVOKE_LEASE)
+		return -ENOTTY;
+	usbfs_revoke(file->private_data);
+	return 0;
+}
+
+static int usbfs_lease_release(struct inode *inode, struct file *file)
+{
+	struct usbfs_grant *grant = file->private_data;
+
+	usbfs_revoke(grant);
+	kref_put(&grant->ref, usbfs_grant_free);
+	return 0;
+}
+
+static const struct file_operations usbfs_lease_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = usbfs_lease_ioctl,
+	.compat_ioctl = usbfs_lease_ioctl,
+	.release = usbfs_lease_release,
+};
+
+static int usbfs_grant_lease(struct usb_dev_state *ps, void __user *arg)
+{
+	struct usbfs_grant *grant, *existing;
+	struct file *alias;
+	int alias_fd, ret;
+
+	if (ps->grant || !capable(CAP_SYS_ADMIN))
+		return -EPERM;
+	if (!ps->dev->authorized || !ps->dev->parent || !ps->dev->actconfig ||
+	    ps->dev->descriptor.bDeviceClass == USB_CLASS_HUB || ps->dev->maxchild)
+		return -EINVAL;
+	if (get_user(alias_fd, (int __user *)arg))
+		return -EFAULT;
+
+	CLASS(fd_raw, f)(alias_fd);
+	alias = fd_file(f);
+	if (!alias || !(alias->f_mode & FMODE_PATH) ||
+	    !S_ISCHR(file_inode(alias)->i_mode) ||
+	    file_inode(alias)->i_rdev != usbfs_alias_devt)
+		return -EINVAL;
+
+	grant = kzalloc_obj(*grant);
+	if (!grant)
+		return -ENOMEM;
+	kref_init(&grant->ref);
+	INIT_LIST_HEAD(&grant->clients);
+	INIT_LIST_HEAD(&grant->registry);
+	/* Pin the mount as well as the inode across namespace teardown. */
+	grant->alias = get_file(alias);
+	grant->dev = usb_get_dev(ps->dev);
+	grant->configuration = ps->dev->actconfig->desc.bConfigurationValue;
+	grant->mask = ps->interface_allowed_mask;
+	mutex_lock(&usbfs_grants_lock);
+	list_for_each_entry(existing, &usbfs_grants, registry) {
+		if (file_inode(existing->alias) == file_inode(alias)) {
+			ret = -EBUSY;
+			goto err_unlock;
+		}
+	}
+	ret = anon_inode_create_getfd("[usbfs-lease]", &usbfs_lease_fops, grant,
+				     O_RDWR | O_CLOEXEC, file_inode(ps->file));
+	if (ret < 0)
+		goto err_unlock;
+	list_add_tail(&grant->registry, &usbfs_grants);
+	mutex_unlock(&usbfs_grants_lock);
+	return ret;
+
+err_unlock:
+	mutex_unlock(&usbfs_grants_lock);
+	kref_put(&grant->ref, usbfs_grant_free);
+	return ret;
+}
+#endif
 
 /*
  * NOTE:  All requests here that have interface numbers as parameters
@@ -2637,10 +2909,17 @@ static long usbdev_do_ioctl(struct file *file, unsigned int cmd,
 #endif
 	}
 
-	if (!connected(ps)) {
+	if (!connected(ps) || usbfs_lease_ended(ps)) {
 		usb_unlock_device(dev);
 		return -ENODEV;
 	}
+#ifdef CONFIG_USBFS_LEASE
+	if (ps->grant && (cmd == USBDEVFS_RESET || cmd == USBDEVFS_CLAIM_PORT ||
+			  cmd == USBDEVFS_RELEASE_PORT)) {
+		usb_unlock_device(dev);
+		return -EACCES;
+	}
+#endif
 
 	switch (cmd) {
 	case USBDEVFS_CONTROL:
@@ -2805,6 +3084,11 @@ static long usbdev_do_ioctl(struct file *file, unsigned int cmd,
 	case USBDEVFS_WAIT_FOR_RESUME:
 		ret = proc_wait_for_resume(ps);
 		break;
+#ifdef CONFIG_USBFS_LEASE
+	case USBDEVFS_GRANT_LEASE:
+		ret = usbfs_grant_lease(ps, p);
+		break;
+#endif
 	}
 
 	/* Handle variable-length commands */
@@ -2860,6 +3144,42 @@ const struct file_operations usbdev_file_operations = {
 	.release =	  usbdev_release,
 };
 
+#ifdef CONFIG_USBFS_LEASE
+static const struct file_operations usbfs_alias_fops = {
+	.owner = THIS_MODULE,
+	.llseek = no_seek_end_llseek,
+	.read = usbdev_read,
+	.poll = usbdev_poll,
+	.unlocked_ioctl = usbdev_ioctl,
+	.compat_ioctl = compat_ptr_ioctl,
+	.open = usbfs_alias_open,
+	.release = usbdev_release,
+};
+
+/* Open takes the USB device lock, so avoid holding the global misc mutex. */
+static int __init usbfs_alias_init(void)
+{
+	struct device *dev;
+	int err;
+
+	err = alloc_chrdev_region(&usbfs_alias_devt, 0, 1, "usbfs-lease");
+	if (err)
+		return err;
+	cdev_init(&usbfs_alias_cdev, &usbfs_alias_fops);
+	err = cdev_add(&usbfs_alias_cdev, usbfs_alias_devt, 1);
+	if (err)
+		goto unregister;
+	dev = device_create(&usbmisc_class, NULL, usbfs_alias_devt, NULL, "usbfs-lease");
+	if (!IS_ERR(dev))
+		return 0;
+	err = PTR_ERR(dev);
+	cdev_del(&usbfs_alias_cdev);
+unregister:
+	unregister_chrdev_region(usbfs_alias_devt, 1);
+	return err;
+}
+#endif
+
 static void usbdev_remove(struct usb_device *udev)
 {
 	struct usb_dev_state *ps;
@@ -2869,10 +3189,10 @@ static void usbdev_remove(struct usb_device *udev)
 	while (!list_empty(&udev->filelist)) {
 		ps = list_entry(udev->filelist.next, struct usb_dev_state, list);
 		destroy_all_async(ps);
+		list_del_init(&ps->list);
 		wake_up_all(&ps->wait);
 		WRITE_ONCE(ps->not_yet_resumed, 0);
 		wake_up_all(&ps->wait_for_resume);
-		list_del_init(&ps->list);
 		if (ps->discsignr)
 			kill_pid_usb_asyncio(ps->discsignr, EPIPE, ps->disccontext,
 					     ps->disc_pid, ps->cred);
@@ -2916,6 +3236,13 @@ int __init usb_devio_init(void)
 		       USB_DEVICE_MAJOR);
 		goto error_cdev;
 	}
+#ifdef CONFIG_USBFS_LEASE
+	retval = usbfs_alias_init();
+	if (retval) {
+		cdev_del(&usb_device_cdev);
+		goto error_cdev;
+	}
+#endif
 	usb_register_notify(&usbdev_nb);
 out:
 	return retval;
@@ -2927,6 +3254,11 @@ error_cdev:
 
 void usb_devio_cleanup(void)
 {
+#ifdef CONFIG_USBFS_LEASE
+	device_destroy(&usbmisc_class, usbfs_alias_devt);
+	cdev_del(&usbfs_alias_cdev);
+	unregister_chrdev_region(usbfs_alias_devt, 1);
+#endif
 	usb_unregister_notify(&usbdev_nb);
 	cdev_del(&usb_device_cdev);
 	unregister_chrdev_region(USB_DEVICE_DEV, USB_DEVICE_MAX);
