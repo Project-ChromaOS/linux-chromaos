@@ -249,7 +249,8 @@ static void vfe_wm_start(struct vfe_device *vfe, u8 wm, struct vfe_line *line)
 
 static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
 {
-	/* Disable WM */
+	/* RDI n uses WM n. Reject completions before dropping output_lock. */
+	vfe->line[wm].output.state = VFE_OUTPUT_STOPPING;
 	writel_relaxed(0, vfe->base + VFE_BUS_WM_CFG(wm));
 }
 
@@ -378,7 +379,7 @@ static irqreturn_t vfe_isr(int irq, void *dev)
  */
 static int vfe_halt(struct vfe_device *vfe)
 {
-	/* rely on vfe_disable_output() to stop the VFE */
+	/* rely on vfe_disable_output_v2() to stop the VFE */
 	return 0;
 }
 
@@ -427,6 +428,29 @@ error_get_output:
 	return ret;
 }
 
+static int vfe_disable_17x(struct vfe_line *line)
+{
+	struct vfe_device *vfe = to_vfe(line);
+	int ret = 0;
+
+	vfe_disable_output_v2(line);
+
+	mutex_lock(&vfe->stream_lock);
+	if (--vfe->stream_count == 0)
+		ret = vfe_reset(vfe);
+
+	/*
+	 * Reset acknowledgment and WM done can share an interrupt.
+	 * Drain the handler while the stopped output is still mapped.
+	 * vb2 may reclaim the buffers as soon as we return.
+	 */
+	synchronize_irq(vfe->irq);
+	vfe_put_output(line);
+	mutex_unlock(&vfe->stream_lock);
+
+	return ret;
+}
+
 /*
  * vfe_isr_sof - Process start of frame interrupt
  * @vfe: VFE Device
@@ -467,9 +491,9 @@ static void vfe_isr_reg_update(struct vfe_device *vfe, enum vfe_line_id line_id)
  */
 static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 {
-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
 	struct camss_buffer *ready_buf;
 	struct vfe_output *output;
+	struct vfe_line *line;
 	unsigned long flags;
 	u32 index;
 	u64 ts = ktime_get_ns();
@@ -481,7 +505,11 @@ static void vfe_isr_wm_done(struct vfe_device *vfe, u8 wm)
 				    "Received wm done for unmapped index\n");
 		goto out_unlock;
 	}
-	output = &vfe->line[vfe->wm_output_map[wm]].output;
+
+	line = &vfe->line[vfe->wm_output_map[wm]];
+	output = &line->output;
+	if (output->state != VFE_OUTPUT_ON)
+		goto out_unlock;
 
 	ready_buf = output->buf[0];
 	if (!ready_buf) {
@@ -545,7 +573,7 @@ const struct vfe_hw_ops vfe_ops_170 = {
 	.reg_update_clear = vfe_reg_update_clear,
 	.reg_update = vfe_reg_update,
 	.subdev_init = vfe_subdev_init,
-	.vfe_disable = vfe_disable,
+	.vfe_disable = vfe_disable_17x,
 	.vfe_enable = vfe_enable,
 	.vfe_halt = vfe_halt,
 	.violation_read = vfe_violation_read,
