@@ -165,6 +165,8 @@ struct venus_format {
  * @dev:		convenience struct device pointer
  * @dev_dec:	convenience struct device pointer for decoder device
  * @dev_enc:	convenience struct device pointer for encoder device
+ * @secure_arp: dedicated non-pixel DMA context for encoder register programs
+ * @arp_failed: stop allocating after an unconfirmed non-pixel buffer release
  * @use_tz:	a flag that suggests presence of trustzone
  * @fw:		structure of firmware parameters
  * @lock:	a lock for this strucure
@@ -221,6 +223,8 @@ struct venus_core {
 	struct device *dev;
 	struct device *dev_dec;
 	struct device *dev_enc;
+	bool secure_arp;
+	bool arp_failed;
 	unsigned int use_tz;
 	struct video_firmware {
 		struct device *dev;
