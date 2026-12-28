@@ -10,3 +10,14 @@ source "drivers/iio/common/ms_sensors/Kconfig"
 source "drivers/iio/common/scmi_sensors/Kconfig"
 source "drivers/iio/common/ssp_sensors/Kconfig"
 source "drivers/iio/common/st_sensors/Kconfig"
+
+config QCOM_SSC_BRIDGE
+	tristate "Qualcomm Sensor Core bridge for Galaxy Tab S7 FE"
+	depends on ARCH_QCOM || COMPILE_TEST
+	select IIO_BUFFER
+	select IIO_KFIFO_BUF
+	help
+	  Expose SM-T733 motion and light sensors as IIO devices. A local
+	  userspace service handles QMI discovery and sends measurements
+	  from the sensor core via /dev/qcom-ssc. Without that service
+	  no IIO devices are created. The module is qcom-ssc-bridge.
