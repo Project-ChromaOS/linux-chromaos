@@ -1840,12 +1840,26 @@ static int qca_port_reopen(struct hci_uart *hu)
 	return 0;
 }
 
+static void qca_toggle_bt_en(struct qca_serdev *qcadev)
+{
+	bool sw_ctrl_state;
+
+	gpiod_set_value_cansleep(qcadev->bt_en, 0);
+	msleep(50);
+	gpiod_set_value_cansleep(qcadev->bt_en, 1);
+	msleep(50);
+	if (qcadev->sw_ctrl) {
+		sw_ctrl_state = gpiod_get_value_cansleep(qcadev->sw_ctrl);
+		bt_dev_dbg(qcadev->serdev_hu.hdev, "SW_CTRL is %d", sw_ctrl_state);
+	}
+}
+
 static int qca_regulator_init(struct hci_uart *hu)
 {
 	enum qca_btsoc_type soc_type = qca_soc_type(hu);
 	struct qca_serdev *qcadev;
+	bool toggled = false;
 	int ret;
-	bool sw_ctrl_state;
 
 	/* Check for vregs status, may be hci down has turned
 	 * off the voltage regulator.
@@ -1857,6 +1871,15 @@ static int qca_regulator_init(struct hci_uart *hu)
 		ret = qca_regulator_enable(qcadev);
 		if (ret)
 			return ret;
+
+		/* The WCN6750 RX line can change state while BT_EN is
+		 * asserted. Let the controller finish booting with the
+		 * UART still closed, before accepting the first H4 packet.
+		 */
+		if (soc_type == QCA_WCN6750 && qcadev->bt_en) {
+			qca_toggle_bt_en(qcadev);
+			toggled = true;
+		}
 
 		ret = qca_port_open(hu);
 		if (ret) {
@@ -1882,17 +1905,8 @@ static int qca_regulator_init(struct hci_uart *hu)
 		break;
 	}
 
-	/* For wcn6750 need to enable gpio bt_en */
-	if (qcadev->bt_en) {
-		gpiod_set_value_cansleep(qcadev->bt_en, 0);
-		msleep(50);
-		gpiod_set_value_cansleep(qcadev->bt_en, 1);
-		msleep(50);
-		if (qcadev->sw_ctrl) {
-			sw_ctrl_state = gpiod_get_value_cansleep(qcadev->sw_ctrl);
-			bt_dev_dbg(hu->hdev, "SW_CTRL is %d", sw_ctrl_state);
-		}
-	}
+	if (qcadev->bt_en && !toggled)
+		qca_toggle_bt_en(qcadev);
 
 	qca_set_speed(hu, QCA_INIT_SPEED);
 
