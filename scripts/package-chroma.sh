@@ -80,7 +80,7 @@ if [[ "$SKIP_CONFIG" -eq 0 || ! -f "$KBUILD_OUT/.config" ]]; then
   fi
 fi
 
-make "${MAKE_ARGS[@]}" Image modules dtbs
+make "${MAKE_ARGS[@]}" Image modules "$DTB_REL"
 KVER="$(make -s "${MAKE_ARGS[@]}" kernelrelease)"
 
 DTB_SRC="$KBUILD_OUT/arch/arm64/boot/dts/$DTB_REL"
