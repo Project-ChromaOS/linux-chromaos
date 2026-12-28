@@ -144,3 +144,6 @@ obj-$(CONFIG_CHARGER_CPS8601)	+= cps8601.o
 obj-$(CONFIG_CHARGER_ERHAI_PPS)	+= erhai_pps.o
 CFLAGS_erhai_pps.o		:= -I$(src)
 obj-$(CONFIG_OPLUS_UFCS_CLASS) += ufcs/
+obj-$(CONFIG_BATTERY_SM5714)	+= sm5714-fuel-gauge.o
+obj-$(CONFIG_CHARGER_SM5440)	+= sm5440.o
+obj-$(CONFIG_CHARGER_SM5714)	+= sm5714-charger.o
