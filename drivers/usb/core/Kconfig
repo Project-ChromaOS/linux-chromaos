@@ -56,6 +56,17 @@ config USB_DYNAMIC_MINORS
 
 	  If you are unsure about this, say N here.
 
+config USBFS_LEASE
+	bool "Revocable usbfs aliases for local containers"
+	depends on USB=y
+	help
+	  Allow a privileged broker to create a revocable USB device node for
+	  a local container. Opens on the alias keep the interface restrictions
+	  of the original descriptor. Closing the lease invalidates alias
+	  descriptors and cancels their transfers without resetting the device.
+
+	  If you do not run a broker that uses this interface, say N.
+
 config USB_OTG
 	bool "OTG support"
 	depends on PM

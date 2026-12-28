@@ -227,5 +227,8 @@ struct usbdevfs_streams {
 #define USBDEVFS_FORBID_SUSPEND    _IO('U', 33)
 #define USBDEVFS_ALLOW_SUSPEND     _IO('U', 34)
 #define USBDEVFS_WAIT_FOR_RESUME   _IO('U', 35)
+/* With CONFIG_USBFS_LEASE, takes an O_PATH alias fd and returns a lease fd. */
+#define USBDEVFS_GRANT_LEASE       _IOW('U', 36, __u32)
+#define USBDEVFS_REVOKE_LEASE      _IO('U', 37)
 
 #endif /* _UAPI_LINUX_USBDEVICE_FS_H */
