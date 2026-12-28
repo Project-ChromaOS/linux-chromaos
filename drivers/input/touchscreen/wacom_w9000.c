@@ -15,6 +15,7 @@
 #include <linux/input/touchscreen.h>
 #include <linux/interrupt.h>
 #include <linux/lockdep.h>
+#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/unaligned.h>
 
@@ -22,8 +23,16 @@
 #define CMD_QUERY_RETRIES	8
 
 /* Message length */
-#define CMD_QUERY_NUM_MAX	9
-#define MSG_COORD_NUM_MAX	12
+#define CMD_QUERY_NUM_MAX	32
+#define MSG_COORD_NUM_MAX	17
+
+#define W9021_QUERY_OFFSET	16
+#define W9021_PACKET_ID		GENMASK(3, 0)
+#define W9021_COORD_PACKET	1
+#define W9021_NOTIFY_PACKET	13
+#define W9021_COVER_EVENT	10
+#define W9021_COVER_CLOSED	BIT(7)
+#define W9021_GET_COVER		0x88
 
 /* Commands */
 #define CMD_QUERY		0x2a
@@ -31,6 +40,7 @@
 struct wacom_w9000_variant {
 	const u8 cmd_query_num;
 	const u8 msg_coord_num;
+	bool extended_report;
 	const char *name;
 };
 
@@ -42,6 +52,9 @@ struct wacom_w9000_data {
 
 	struct touchscreen_properties prop;
 	u16 max_pressure;
+	u8 max_tilt_x;
+	u8 max_tilt_y;
+	u8 max_distance;
 
 	struct regulator *regulator;
 
@@ -51,6 +64,7 @@ struct wacom_w9000_data {
 	unsigned int irq;
 
 	bool pen_proximity;
+	bool cover_sensor;
 };
 
 static int wacom_w9000_read(struct i2c_client *client, u8 command, u8 len, u8 *data)
@@ -85,14 +99,26 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 {
 	struct i2c_client *client = wacom_data->client;
 	struct device *dev = &wacom_data->client->dev;
-	u8 data[CMD_QUERY_NUM_MAX];
+	const struct wacom_w9000_variant *variant = wacom_data->variant;
+	u8 reply[CMD_QUERY_NUM_MAX], *data = reply;
 	int retry;
 	int error;
 
+	/* W9021 returns its capabilities after a coordinate report in a
+	 * single read. It does not require a query command or firmware load.
+	 */
+	if (variant->extended_report)
+		data += W9021_QUERY_OFFSET;
+
 	for (retry = 0; retry < CMD_QUERY_RETRIES; retry++) {
-		error = wacom_w9000_read(client, CMD_QUERY,
-					 wacom_data->variant->cmd_query_num,
-					 data);
+		if (variant->extended_report) {
+			error = i2c_master_recv(client, reply, variant->cmd_query_num);
+			if (error >= 0)
+				error = error == variant->cmd_query_num ? 0 : -EIO;
+		} else {
+			error = wacom_w9000_read(client, CMD_QUERY, variant->cmd_query_num,
+						 reply);
+		}
 		if (!error && data[0] == 0x0f)
 			break;
 	}
@@ -103,19 +129,41 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
 	if (data[0] != 0x0f)
 		return -EIO;
 
-	dev_dbg(dev, "query: %*ph, %d\n",
-		wacom_data->variant->cmd_query_num, data, retry);
+	dev_dbg(dev, "query: %*ph, %d\n", variant->cmd_query_num, reply, retry);
 
 	wacom_data->prop.max_x = get_unaligned_be16(&data[1]);
 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
 	wacom_data->max_pressure = get_unaligned_be16(&data[5]);
 	wacom_data->fw_version = get_unaligned_be16(&data[7]);
+	wacom_data->max_distance = 255;
+	if (variant->extended_report) {
+		wacom_data->max_tilt_x = data[11];
+		wacom_data->max_tilt_y = data[12];
+		wacom_data->max_distance = data[13];
+		if (!wacom_data->prop.max_x || !wacom_data->prop.max_y ||
+		    !wacom_data->max_pressure || wacom_data->max_pressure > 4095 ||
+		    wacom_data->max_tilt_x > 127 || wacom_data->max_tilt_y > 127)
+			return -EINVAL;
+	}
 
 	dev_dbg(dev, "max_x:%d, max_y:%d, max_pressure:%d, fw:%#x\n",
 		wacom_data->prop.max_x, wacom_data->prop.max_y,
 		wacom_data->max_pressure, wacom_data->fw_version);
 
 	return 0;
+}
+
+static void wacom_w9021_query_cover(struct wacom_w9000_data *wacom_data)
+{
+	struct i2c_client *client = wacom_data->client;
+	u8 cmd = W9021_GET_COVER;
+
+	if (!wacom_data->cover_sensor)
+		return;
+
+	/* The reply is an asynchronous cover notification on the pen IRQ. */
+	if (i2c_master_send(client, &cmd, 1) != 1)
+		dev_warn_ratelimited(&client->dev, "failed to query cover\n");
 }
 
 static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
@@ -134,6 +182,7 @@ static int wacom_w9000_power_on(struct wacom_w9000_data *wacom_data)
 
 	gpiod_set_value_cansleep(wacom_data->reset_gpio, 0);
 	enable_irq(wacom_data->irq);
+	wacom_w9021_query_cover(wacom_data);
 
 	return 0;
 }
@@ -147,6 +196,20 @@ static int wacom_w9000_power_off(struct wacom_w9000_data *wacom_data)
 	regulator_disable(wacom_data->regulator);
 
 	return 0;
+}
+
+static void wacom_w9021_report_tilt(struct wacom_w9000_data *wacom_data, int x, int y)
+{
+	const struct touchscreen_properties *prop = &wacom_data->prop;
+
+	if (prop->invert_x)
+		x = -x;
+	if (prop->invert_y)
+		y = -y;
+	if (prop->swap_x_y)
+		swap(x, y);
+	input_report_abs(wacom_data->input_dev, ABS_TILT_X, x);
+	input_report_abs(wacom_data->input_dev, ABS_TILT_Y, y);
 }
 
 static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
@@ -169,6 +232,22 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 
 	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
 
+	if (wacom_data->variant->extended_report) {
+		u8 packet = data[0] & W9021_PACKET_ID;
+
+		if (packet == W9021_NOTIFY_PACKET && data[1] == W9021_COVER_EVENT &&
+		    wacom_data->cover_sensor) {
+			bool closed = data[3] & W9021_COVER_CLOSED;
+
+			pm_wakeup_event(dev, 500);
+			input_report_switch(wacom_data->input_dev, SW_MACHINE_COVER, closed);
+			input_sync(wacom_data->input_dev);
+			dev_info_ratelimited(dev, "cover %s\n", closed ? "closed" : "open");
+		}
+		if (packet != W9021_COORD_PACKET)
+			return;
+	}
+
 	if (data[0] & BIT(7)) {
 		wacom_data->pen_proximity = true;
 
@@ -179,6 +258,8 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		x = get_unaligned_be16(&data[1]);
 		y = get_unaligned_be16(&data[3]);
 		pressure = get_unaligned_be16(&data[5]);
+		if (wacom_data->variant->extended_report)
+			pressure &= GENMASK(11, 0);
 
 		if (wacom_data->variant->msg_coord_num > 7)
 			distance = data[7];
@@ -195,6 +276,8 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 
 		touchscreen_report_pos(wacom_data->input_dev, &wacom_data->prop, x, y, false);
 		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, pressure);
+		if (wacom_data->variant->extended_report)
+			wacom_w9021_report_tilt(wacom_data, (s8)data[8], (s8)data[9]);
 
 		if (wacom_data->variant->msg_coord_num > 7)
 			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, distance);
@@ -208,7 +291,10 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
 		input_report_abs(wacom_data->input_dev, ABS_PRESSURE, 0);
 
 		if (wacom_data->variant->msg_coord_num > 7)
-			input_report_abs(wacom_data->input_dev, ABS_DISTANCE, 255);
+			input_report_abs(wacom_data->input_dev, ABS_DISTANCE,
+					 wacom_data->max_distance);
+		if (wacom_data->variant->extended_report)
+			wacom_w9021_report_tilt(wacom_data, 0, 0);
 
 		input_report_key(wacom_data->input_dev, BTN_STYLUS, 0);
 		input_report_key(wacom_data->input_dev, BTN_TOUCH, 0);
@@ -272,6 +358,11 @@ static int wacom_w9000_probe(struct i2c_client *client)
 			wacom_data->variant->name);
 		return -EINVAL;
 	}
+
+	if (wacom_data->variant->extended_report &&
+	    (wacom_data->variant->cmd_query_num < W9021_QUERY_OFFSET + 14 ||
+	     wacom_data->variant->msg_coord_num < 10))
+		return -EINVAL;
 
 	if (wacom_data->variant->msg_coord_num < 7) {
 		dev_err(dev, "Length of coordinates message for %s too short\n",
@@ -338,14 +429,35 @@ static int wacom_w9000_probe(struct i2c_client *client)
 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);
 	input_set_capability(input_dev, EV_KEY, BTN_STYLUS);
 
+	if (wacom_data->variant->extended_report &&
+	    device_property_read_bool(dev, "wacom,cover-detection")) {
+		wacom_data->cover_sensor = true;
+		input_set_capability(input_dev, EV_SW, SW_MACHINE_COVER);
+	}
+
 	input_set_abs_params(input_dev, ABS_X, 0, wacom_data->prop.max_x, 4, 0);
 	input_set_abs_params(input_dev, ABS_Y, 0, wacom_data->prop.max_y, 4, 0);
 	input_set_abs_params(input_dev, ABS_PRESSURE, 0, wacom_data->max_pressure, 0, 0);
 
 	if (wacom_data->variant->msg_coord_num > 7)
-		input_set_abs_params(input_dev, ABS_DISTANCE, 0, 255, 0, 0);
+		input_set_abs_params(input_dev, ABS_DISTANCE, 0, wacom_data->max_distance, 0, 0);
 
 	touchscreen_parse_properties(input_dev, false, &wacom_data->prop);
+
+	if (wacom_data->variant->extended_report) {
+		int x = wacom_data->max_tilt_x, y = wacom_data->max_tilt_y;
+
+		__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
+		if (wacom_data->prop.swap_x_y)
+			swap(x, y);
+		if (x && y) {
+			input_set_abs_params(input_dev, ABS_TILT_X, -x, x, 0, 0);
+			input_set_abs_params(input_dev, ABS_TILT_Y, -y, y, 0, 0);
+		}
+		dev_info(dev, "pressure %u, tilt %d/%d, distance %u, fw %#x\n",
+			 wacom_data->max_pressure, x, y, wacom_data->max_distance,
+			 wacom_data->fw_version);
+	}
 
 	dev_info(dev, "%s size X%uY%u\n", wacom_data->variant->name,
 		 wacom_data->prop.max_x, wacom_data->prop.max_y);
@@ -373,7 +485,8 @@ static int wacom_w9000_suspend(struct device *dev)
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	if (input_device_enabled(wacom_data->input_dev))
+	/* The digitizer must remain powered to detect the lid reopening. */
+	if (input_device_enabled(wacom_data->input_dev) && !device_may_wakeup(dev))
 		return wacom_w9000_power_off(wacom_data);
 
 	return 0;
@@ -386,8 +499,11 @@ static int wacom_w9000_resume(struct device *dev)
 
 	guard(mutex)(&wacom_data->input_dev->mutex);
 
-	if (input_device_enabled(wacom_data->input_dev))
-		return wacom_w9000_power_on(wacom_data);
+	if (input_device_enabled(wacom_data->input_dev)) {
+		if (!device_may_wakeup(dev))
+			return wacom_w9000_power_on(wacom_data);
+		wacom_w9021_query_cover(wacom_data);
+	}
 
 	return 0;
 }
@@ -412,10 +528,18 @@ static const struct wacom_w9000_variant w9007a_v1 = {
 	.name = "Wacom W9007A V1 Digitizer",
 };
 
+static const struct wacom_w9000_variant w9021 = {
+	.cmd_query_num	= 32,
+	.msg_coord_num	= 17,
+	.extended_report = true,
+	.name = "Wacom W9021 Digitizer",
+};
+
 static const struct of_device_id wacom_w9000_of_match[] = {
 	{ .compatible = "wacom,w9002", .data = &w9002 },
 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
+	{ .compatible = "wacom,w9021", .data = &w9021 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
@@ -424,6 +548,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
 	{ .name = "w9002", .driver_data = (kernel_ulong_t)&w9002 },
 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
+	{ .name = "w9021", .driver_data = (kernel_ulong_t)&w9021 },
 	{ }
 };
 MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
