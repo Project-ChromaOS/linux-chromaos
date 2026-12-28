@@ -110,6 +110,15 @@ config VIDEO_GC2145
 	  To compile this driver as a module, choose M here: the
 	  module will be called gc2145.
 
+config VIDEO_GC5035
+	tristate "GalaxyCore GC5035 sensor support"
+	help
+	  V4L2 sensor driver for the GalaxyCore GC5035 5 megapixel
+	  camera with two CSI-2 data lanes and a 24 MHz clock.
+
+	  To compile this driver as a module, choose M here. The
+	  module will be called gc5035.
+
 config VIDEO_HI556
 	tristate "Hynix Hi-556 sensor support"
 	help
@@ -1034,6 +1043,18 @@ config VIDEO_DW9807_VCM
 	  DW9807 is a 10 bit DAC with 100mA output current sink
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
+
+config VIDEO_DW9808
+	tristate "Samsung IMX355 camera module DW9808 lens support"
+	depends on PM && REGULATOR
+	select V4L2_CCI_I2C
+	help
+	  Drive the Dongwoon DW9808 voice coil actuator in Samsung
+	  IMX355 camera modules. Restrict focus to the range read
+	  from each module's own calibration EEPROM.
+
+	  To compile this driver as a module, choose M here. The
+	  module will be called dw9808.
 
 endif
 
