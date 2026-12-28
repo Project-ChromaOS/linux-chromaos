@@ -75,12 +75,31 @@ properties:
 
     properties:
       compatible:
-        const: venus-encoder
+        oneOf:
+          - const: venus-encoder
+            deprecated: true
+          - const: qcom,sm7325-venus-encoder
+
+      iommus:
+        description:
+          Separate non-pixel context for the encoder automatic register
+          programming buffer. Frame data uses the parent video codec.
+        maxItems: 1
 
     required:
       - compatible
 
-    deprecated: true
+    if:
+      properties:
+        compatible:
+          const: qcom,sm7325-venus-encoder
+    then:
+      required:
+        - iommus
+    else:
+      properties:
+        iommus: false
+
     additionalProperties: false
 
 required:
