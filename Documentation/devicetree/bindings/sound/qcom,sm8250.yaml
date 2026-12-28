@@ -63,7 +63,15 @@ properties:
           - qcom,sm8250-sndcard
           - qcom,sm8450-sndcard
           - qcom,x1e80100-sndcard
+          - samsung,gts7fewifi-sndcard
           - thundercomm,qcs6490-rubikpi3-sndcard
+
+  clocks:
+    description: Quaternary TDM bit clock from the Q6 audio front end
+    maxItems: 1
+
+  clock-names:
+    const: tdm-bit
 
   audio-routing:
     $ref: /schemas/types.yaml#/definitions/non-unique-string-array
@@ -188,6 +196,20 @@ patternProperties:
 required:
   - compatible
   - model
+
+if:
+  properties:
+    compatible:
+      contains:
+        const: samsung,gts7fewifi-sndcard
+then:
+  required:
+    - clocks
+    - clock-names
+else:
+  properties:
+    clocks: false
+    clock-names: false
 
 additionalProperties: false
 

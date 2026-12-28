@@ -9,6 +9,7 @@
 #include <linux/bitfield.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/firmware.h>
@@ -155,14 +156,21 @@ static int cs35l45_dsp_audio_ev(struct snd_soc_dapm_widget *w,
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
 	struct cs35l45_private *cs35l45 = snd_soc_component_get_drvdata(component);
+	int ret, err = 0;
 
 	switch (event) {
 	case SND_SOC_DAPM_POST_PMU:
-		return cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
-						 CSPL_MBOX_CMD_RESUME);
+		ret = cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
+						CSPL_MBOX_CMD_RESUME);
+		if (ret || !cs35l45->set_protected_amp)
+			return ret;
+		return cs35l45->set_protected_amp(cs35l45, true);
 	case SND_SOC_DAPM_PRE_PMD:
-		return cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
-						 CSPL_MBOX_CMD_PAUSE);
+		if (cs35l45->set_protected_amp)
+			err = cs35l45->set_protected_amp(cs35l45, false);
+		ret = cs35l45_set_cspl_mbox_cmd(cs35l45, cs35l45->regmap,
+						CSPL_MBOX_CMD_PAUSE);
+		return err ?: ret;
 	default:
 		return 0;
 	}
@@ -1533,6 +1541,12 @@ static int cs35l45_dsp_init(struct cs35l45_private *cs35l45)
 	dsp->cs_dsp.mem = cs35l45_dsp1_regions;
 	dsp->cs_dsp.num_mems = ARRAY_SIZE(cs35l45_dsp1_regions);
 	dsp->cs_dsp.lock_regions = 0xFFFFFFFF;
+
+	if (IS_ENABLED(CONFIG_ARCH_QCOM) && of_machine_is_compatible("samsung,gts7fewifi")) {
+		ret = cs35l45_gts7fewifi_configure(cs35l45);
+		if (ret)
+			return dev_err_probe(cs35l45->dev, ret, "Speaker setup failed\n");
+	}
 
 	ret = wm_halo_init(dsp);
 
