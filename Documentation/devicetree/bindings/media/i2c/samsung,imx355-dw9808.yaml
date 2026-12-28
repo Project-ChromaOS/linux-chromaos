@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/i2c/samsung,imx355-dw9808.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung IMX355 module with Dongwoon DW9808 lens actuator
+
+maintainers:
+  - Linux Media Mailing List <linux-media@vger.kernel.org>
+
+description:
+  The SM-T733 rear camera module has a DW9808 voice coil actuator and
+  factory focus data on the same I2C bus. The module stores the far and
+  near positions as little-endian words at 0x0100 and 0x010c. Its two
+  supply rails are shared with the image sensor on a separate bus.
+
+properties:
+  compatible:
+    const: samsung,imx355-dw9808
+
+  reg:
+    items:
+      - description: DW9808 actuator address
+      - description: Module calibration EEPROM address
+
+  reg-names:
+    items:
+      - const: vcm
+      - const: calibration
+
+  vdd-supply:
+    description: Lens actuator analog supply.
+
+  vio-supply:
+    description: Camera module I/O supply.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - vdd-supply
+  - vio-supply
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        lens@c {
+            compatible = "samsung,imx355-dw9808";
+            reg = <0x0c>, <0x58>;
+            reg-names = "vcm", "calibration";
+            vdd-supply = <&cam_rear_vana>;
+            vio-supply = <&cam_vio>;
+        };
+    };
+...
