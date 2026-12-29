@@ -4575,7 +4575,26 @@ static unsigned int tcpm_pd_select_pps_apdo(struct tcpm_port *port)
 {
 	unsigned int i, src_ma, max_temp_mw = 0, max_op_ma, op_mw;
 	unsigned int src_pdo = 0;
-	u32 pdo, src;
+	u32 pdo, sink = 0, src;
+	bool has_pps = false;
+
+	/* Apply declared sink limits to both the initial request and subsequent
+	 * voltage changes. Keep the source-only policy for legacy boards with
+	 * no PPS sink APDO.
+	 */
+	for (i = 0; i < port->nr_snk_pdo; i++) {
+		pdo = port->snk_pdo[i];
+		if (pdo_type(pdo) != PDO_TYPE_APDO || pdo_apdo_type(pdo) != APDO_TYPE_PPS)
+			continue;
+		has_pps = true;
+		if (port->pps_data.req_out_volt < pdo_pps_apdo_min_voltage(pdo) ||
+		    port->pps_data.req_out_volt > pdo_pps_apdo_max_voltage(pdo))
+			continue;
+		if (!sink || pdo_pps_apdo_max_current(pdo) > pdo_pps_apdo_max_current(sink))
+			sink = pdo;
+	}
+	if (has_pps && !sink)
+		return 0;
 
 	for (i = 1; i < port->nr_source_caps; ++i) {
 		pdo = port->source_caps[i];
@@ -4611,6 +4630,14 @@ static unsigned int tcpm_pd_select_pps_apdo(struct tcpm_port *port)
 		port->pps_data.req_min_volt = pdo_pps_apdo_min_voltage(src);
 		port->pps_data.req_max_volt = pdo_pps_apdo_max_voltage(src);
 		port->pps_data.req_max_curr = pdo_pps_apdo_max_current(src);
+		if (sink) {
+			port->pps_data.req_min_volt = max(pdo_pps_apdo_min_voltage(src),
+							  pdo_pps_apdo_min_voltage(sink));
+			port->pps_data.req_max_volt = min(pdo_pps_apdo_max_voltage(src),
+							  pdo_pps_apdo_max_voltage(sink));
+			port->pps_data.req_max_curr = min(pdo_pps_apdo_max_current(src),
+							  pdo_pps_apdo_max_current(sink));
+		}
 		port->pps_data.req_op_curr = min(port->pps_data.req_max_curr,
 						 port->pps_data.req_op_curr);
 	}
