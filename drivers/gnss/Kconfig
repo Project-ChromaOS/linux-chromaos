@@ -13,6 +13,18 @@ menuconfig GNSS
 
 if GNSS
 
+config GNSS_QCOM_LOC
+	tristate "Qualcomm QMI LOC GNSS receiver"
+	depends on QRTR
+	select QCOM_QMI_HELPERS
+	help
+	  Provide a read-only NMEA device for the location service on
+	  Qualcomm modems. Opening the device requires a running modem
+	  that advertises the QMI LOC service on the QRTR bus. A session
+	  runs from the first open until the last reader closes the device.
+	  To build this driver as a module, choose M here. The module is
+	  called gnss-qcom-loc.
+
 config GNSS_SERIAL
 	tristate
 

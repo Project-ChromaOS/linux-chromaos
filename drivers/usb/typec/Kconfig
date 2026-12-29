@@ -52,6 +52,17 @@ source "drivers/usb/typec/ucsi/Kconfig"
 
 source "drivers/usb/typec/tipd/Kconfig"
 
+config TYPEC_SM5714
+	tristate "Silicon Mitus SM5714 Type-C port controller driver"
+	depends on I2C && TYPEC_TCPM
+	depends on DRM || DRM=n
+	select DRM_AUX_HPD_BRIDGE if DRM_BRIDGE && OF
+	select REGMAP_I2C
+	help
+	  Say Y or M here if your system has a Silicon Mitus SM5714 Type-C
+	  port controller. TCPM handles USB Power Delivery and alternate
+	  modes using the controller's CC detection and PD message engine.
+
 config TYPEC_ANX7411
 	tristate "Analogix ANX7411 Type-C DRP Port controller driver"
 	depends on I2C

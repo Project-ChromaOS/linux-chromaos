@@ -532,6 +532,18 @@ config KEYBOARD_PMIC8XXX
 	  To compile this driver as a module, choose M here: the module will
 	  be called pmic8xxx-keypad.
 
+config KEYBOARD_SAMSUNG_POGO
+	tristate "Samsung Book Cover Keyboard"
+	depends on I2C
+	depends on GPIOLIB
+	select INPUT_MATRIXKMAP
+	help
+	  Enable the removable Samsung EF-DT970 and EF-DT730 keyboard
+	  covers, including the lid switch and optional clickpad.
+
+	  To compile this driver as a module, choose M here. The
+	  module will be called samsung-pogo.
+
 config KEYBOARD_SAMSUNG
 	tristate "Samsung keypad support"
 	depends on HAS_IOMEM && HAVE_CLK

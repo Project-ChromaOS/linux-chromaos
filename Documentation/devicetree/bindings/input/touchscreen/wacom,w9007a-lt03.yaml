@@ -24,6 +24,7 @@ properties:
       - wacom,w9002
       - wacom,w9007a-lt03
       - wacom,w9007a-v1
+      - wacom,w9021
 
   reg:
     maxItems: 1
@@ -32,6 +33,12 @@ properties:
     maxItems: 1
 
   vdd-supply: true
+
+  wacom,cover-detection:
+    type: boolean
+    description: The W9021 detects the magnetic keyboard cover on the display.
+
+  wakeup-source: true
 
   flash-mode-gpios:
     maxItems: 1
