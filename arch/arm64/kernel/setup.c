@@ -168,17 +168,8 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
-
-extern const u8 __piano_dtb_start[];
-extern const u8 __piano_dtb_end[];
-asm(
-	".pushsection .init.rodata, \"a\"\n"
-	".balign 8\n"
-	"__piano_dtb_start:\n"
-	".incbin \"/root/k74rc6/kbuild/arch/arm64/boot/dts/qcom/sm8750-xiaomi-piano-desktop.dtb\"\n"
-	"__piano_dtb_end:\n"
-	".popsection\n"
-);
+#ifdef CONFIG_CHROMA_PIANO_DTB
+#include "../../../drivers/firmware/efi/libstub/piano_dtb.h"
 
 static u8 piano_fdt_buf[262144] __aligned(8);
 
@@ -212,7 +203,7 @@ static bool __init piano_merge_boot_fdt(const void *src)
 		return false;
 	if (fdt_node_check_compatible(src, 0, "xiaomi,piano") != 0)
 		return false;
-	if (fdt_open_into(__piano_dtb_start, piano_fdt_buf, sizeof(piano_fdt_buf)))
+	if (fdt_open_into(piano_builtin_dtb, piano_fdt_buf, sizeof(piano_fdt_buf)))
 		return false;
 
 	src_chosen = fdt_path_offset(src, "/chosen");
@@ -266,6 +257,8 @@ static bool __init piano_merge_boot_fdt(const void *src)
 	return true;
 }
 
+#endif
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
@@ -273,11 +266,14 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	const char *name;
 	bool use_merged = false;
 
+#ifdef CONFIG_CHROMA_PIANO_DTB
 	if (piano_merge_boot_fdt(dt_virt)) {
 		dt_virt = piano_fdt_buf;
 		dt_phys = __pa_symbol(piano_fdt_buf);
 		use_merged = true;
-	} else if (dt_virt) {
+	}
+#endif
+	if (!use_merged && dt_virt) {
 		memblock_reserve(dt_phys, size);
 	}
 
