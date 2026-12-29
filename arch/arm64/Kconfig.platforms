@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 menu "Platform selection"
 
+config CHROMA_PIANO_DTB
+	bool "Embed the Xiaomi Piano desktop device tree"
+	depends on ARCH_QCOM
+	help
+	  Enable the Piano-specific bootloader device tree merge and EFI
+	  fallback. Other boards use the device tree supplied by firmware.
+
 config ARCH_ACTIONS
 	bool "Actions Semi Platforms"
 	select OWL_TIMER

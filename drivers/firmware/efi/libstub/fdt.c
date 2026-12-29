@@ -12,7 +12,9 @@
 #include <asm/efi.h>
 
 #include "efistub.h"
+#ifdef CONFIG_CHROMA_PIANO_DTB
 #include "piano_dtb.h"
+#endif
 
 #define EFI_DT_ADDR_CELLS_DEFAULT 2
 #define EFI_DT_SIZE_CELLS_DEFAULT 2
@@ -271,12 +273,14 @@ efi_status_t allocate_new_fdt_and_exit_boot(void *handle,
 			efi_info("Using DTB from configuration table\n");
 	}
 
+#ifdef CONFIG_CHROMA_PIANO_DTB
 	if (!fdt_addr || fdt_subnode_offset((void *)fdt_addr, 0, "reserved-memory") < 0) {
 		fdt_addr = (uintptr_t)piano_builtin_dtb;
 		fdt_size = sizeof(piano_builtin_dtb);
 		efi_info("Using built-in Xiaomi Piano desktop DTB\n");
 	}
 
+#endif
 	efi_info("Exiting boot services...\n");
 
 	status = efi_allocate_pages(MAX_FDT_SIZE, new_fdt_addr, ULONG_MAX);
