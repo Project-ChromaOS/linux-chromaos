@@ -1028,7 +1028,7 @@ int vfe_put_output(struct vfe_line *line)
 	return 0;
 }
 
-static void vfe_disable_output(struct vfe_line *line)
+void vfe_disable_output_v2(struct vfe_line *line)
 {
 	struct vfe_device *vfe = to_vfe(line);
 	struct vfe_output *output = &line->output;
@@ -1055,7 +1055,7 @@ int vfe_disable(struct vfe_line *line)
 	struct vfe_device *vfe = to_vfe(line);
 	int ret = 0;
 
-	vfe_disable_output(line);
+	vfe_disable_output_v2(line);
 
 	vfe_put_output(line);
 

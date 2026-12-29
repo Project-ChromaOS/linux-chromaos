@@ -233,6 +233,7 @@ void vfe_isr_comp_done(struct vfe_device *vfe, u8 comp);
 
 void vfe_isr_reset_ack(struct vfe_device *vfe);
 int vfe_put_output(struct vfe_line *line);
+void vfe_disable_output_v2(struct vfe_line *line);
 int vfe_release_wm(struct vfe_device *vfe, u8 wm);
 int vfe_reserve_wm(struct vfe_device *vfe, enum vfe_line_id line_id);
 
