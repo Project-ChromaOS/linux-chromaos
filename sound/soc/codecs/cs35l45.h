@@ -41,6 +41,15 @@
 #define CS35L45_BOOST_LPMODE_CFG		0x00003810
 #define CS35L45_BOOST_DCM_CFG			0x0000380C
 #define CS35L45_BOOST_OV_CFG			0x0000382C
+#define CS35L45_BST_BPE_INST_THLD		0x00003C00
+#define CS35L45_BST_BPE_INST_ILIM		0x00003C04
+#define CS35L45_BST_BPE_INST_SS_ILIM		0x00003C08
+#define CS35L45_BST_BPE_INST_ATK_RATE		0x00003C0C
+#define CS35L45_BST_BPE_INST_HOLD_TIME		0x00003C10
+#define CS35L45_BST_BPE_INST_RLS_RATE		0x00003C14
+#define CS35L45_BST_BPE_MISC_CONFIG		0x00003C20
+#define CS35L45_BST_BPE_IL_LIM_THLD		0x00003C24
+#define CS35L45_BST_BPE_IL_LIM_DLY		0x00003C28
 #define CS35L45_ASP_ENABLES1			0x00004800
 #define CS35L45_ASP_CONTROL1			0x00004804
 #define CS35L45_ASP_CONTROL2			0x00004808
@@ -66,6 +75,9 @@
 #define CS35L45_DSP1RX8_INPUT			0x00004C5C
 #define CS35L45_HVLV_CONFIG			0x00006400
 #define CS35L45_LDPM_CONFIG			0x00006404
+#define CS35L45_CLASSH_CONFIG1			0x00006408
+#define CS35L45_CLASSH_CONFIG2			0x0000640C
+#define CS35L45_CLASSH_CONFIG3			0x00006410
 #define CS35L45_AMP_PCM_CONTROL			0x00007000
 #define CS35L45_AMP_PCM_HPF_TST			0x00007004
 #define CS35L45_AMP_GAIN			0x00007800
@@ -188,6 +200,7 @@
 #define CS35L45_ASP_EN_SHIFT			27
 #define CS35L45_AMP_DRE_EN_SHIFT		20
 #define CS35L45_AMP_DRE_EN_MASK		BIT(20)
+#define CS35L45_BBPE_EN_MASK			BIT(13)
 #define CS35L45_SYNC_EN_SHIFT			8
 #define CS35L45_SYNC_EN_MASK			BIT(8)
 #define CS35L45_MEM_RDY_SHIFT			1
@@ -552,6 +565,7 @@ struct cs35l45_private {
 	unsigned int i2c_addr;
 	enum control_bus_type bus_type;
 	struct regmap_irq_chip_data *irq_data;
+	int (*set_protected_amp)(struct cs35l45_private *cs35l45, bool enable);
 };
 
 extern const struct dev_pm_ops cs35l45_pm_ops;
@@ -561,6 +575,7 @@ int cs35l45_apply_patch(struct cs35l45_private *cs35l45);
 int cs35l45_get_clk_freq_id(unsigned int freq);
 int cs35l45_get_ldpm_pcm_thld(int pcm_thld_db);
 int cs35l45_get_ldpm_delay(u32 delay_ms);
+int cs35l45_gts7fewifi_configure(struct cs35l45_private *cs35l45);
 int cs35l45_probe(struct cs35l45_private *cs35l45);
 void cs35l45_remove(struct cs35l45_private *cs35l45);
 

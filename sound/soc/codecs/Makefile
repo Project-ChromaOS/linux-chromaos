@@ -74,6 +74,7 @@ snd-soc-cs35l41-y := cs35l41.o
 snd-soc-cs35l41-spi-y := cs35l41-spi.o
 snd-soc-cs35l41-i2c-y := cs35l41-i2c.o
 snd-soc-cs35l45-y := cs35l45.o cs35l45-tables.o
+snd-soc-cs35l45-$(CONFIG_ARCH_QCOM) += cs35l45-gts7fewifi.o
 snd-soc-cs35l45-spi-y := cs35l45-spi.o
 snd-soc-cs35l45-i2c-y := cs35l45-i2c.o
 snd-soc-cs35l56-y := cs35l56.o
