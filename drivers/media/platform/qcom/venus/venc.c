@@ -4,7 +4,10 @@
  * Copyright (C) 2017 Linaro Ltd.
  */
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
+#include <linux/iommu.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
@@ -766,7 +769,8 @@ static int venc_set_properties(struct venus_inst *inst)
 		 * n > 1 - every n-th I-frame will be IDR frame
 		 */
 		ptype = HFI_PROPERTY_CONFIG_VENC_IDR_PERIOD;
-		idrp.idr_period = 0;
+		/* On SM7325 each GOP must start at a random access point. */
+		idrp.idr_period = inst->core->secure_arp ? 1 : 0;
 		ret = hfi_session_set_property(inst, ptype, &idrp);
 		if (ret)
 			return ret;
@@ -1554,6 +1558,33 @@ static const struct v4l2_file_operations venc_fops = {
 	.mmap = v4l2_m2m_fop_mmap,
 };
 
+static int venc_init_arp(struct venus_core *core, struct device *dev)
+{
+	struct iommu_domain *domain;
+	int ret;
+
+	if (!of_device_is_compatible(dev->of_node, "qcom,sm7325-venus-encoder")) {
+		/* Older device trees have no protected stream on this tablet. */
+		if (of_machine_is_compatible("samsung,gts7fewifi"))
+			return -ENODEV;
+		return 0;
+	}
+
+	domain = iommu_get_domain_for_dev(dev);
+	if (!IS_ENABLED(CONFIG_ARM_SMMU_QCOM) || !IS_IRIS2_1(core) ||
+	    !core->use_tz || !domain || domain->type != IOMMU_DOMAIN_DMA ||
+	    domain == iommu_get_domain_for_dev(core->dev))
+		return -ENODEV;
+
+	/* Use a power-of-two subset of the [16 MiB, 600 MiB) aperture. */
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(29));
+	if (ret)
+		return ret;
+
+	core->secure_arp = true;
+	return 0;
+}
+
 static int venc_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1564,6 +1595,10 @@ static int venc_probe(struct platform_device *pdev)
 	core = dev_get_drvdata(dev->parent);
 	if (!core)
 		return -EINVAL;
+
+	ret = venc_init_arp(core, dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "No encoder non-pixel context\n");
 
 	platform_set_drvdata(pdev, core);
 
@@ -1646,6 +1681,7 @@ static const struct dev_pm_ops venc_pm_ops = {
 };
 
 static const struct of_device_id venc_dt_match[] = {
+	{ .compatible = "qcom,sm7325-venus-encoder" },
 	{ .compatible = "venus-encoder" },
 	{ }
 };

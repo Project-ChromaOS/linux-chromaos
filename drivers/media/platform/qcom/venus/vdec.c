@@ -370,12 +370,22 @@ static int vdec_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	format.fmt.pix_mp.height = orig_pixmp.height;
 	vdec_try_fmt_common(inst, &format);
 
+	/*
+	 * After a source change CAPTURE G_FMT includes alignment padding.
+	 * When userspace selects the pixel format at that size, keep the
+	 * visible rectangle reported by the firmware in vdec_event_change().
+	 */
+	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE ||
+	    inst->width != format.fmt.pix_mp.width ||
+	    inst->height != format.fmt.pix_mp.height) {
+		inst->crop.top = 0;
+		inst->crop.left = 0;
+		inst->crop.width = format.fmt.pix_mp.width;
+		inst->crop.height = format.fmt.pix_mp.height;
+	}
+
 	inst->width = format.fmt.pix_mp.width;
 	inst->height = format.fmt.pix_mp.height;
-	inst->crop.top = 0;
-	inst->crop.left = 0;
-	inst->crop.width = inst->width;
-	inst->crop.height = inst->height;
 
 	if (f->type == V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)
 		inst->fmt_out = fmt;
